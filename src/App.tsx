@@ -1,0 +1,211 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BattleHud } from './components/BattleHud';
+import { HangarModal } from './components/HangarModal';
+import { GameOverModal, PauseModal } from './components/StatusModals';
+import { TitleOverlay } from './components/TitleOverlay';
+import { BattlefieldController } from './game/babylonScene';
+import { LEVELS } from './game/levels';
+import {
+  LIVERY_PRESETS,
+  type AmmoType,
+  type CameraMode,
+  type GraphicsSettings,
+  type HudSnapshot,
+  type TankLivery,
+  type TankUpgrades,
+} from './game/types';
+
+export default function App() {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controllerRef = useRef<BattlefieldController | null>(null);
+
+  const [selectedLevelId, setSelectedLevelId] = useState<string>(LEVELS[0].id);
+  const [livery, setLivery] = useState<TankLivery>(LIVERY_PRESETS[0]);
+  const [upgrades, setUpgrades] = useState<TankUpgrades>({
+    armorLevel: 1,
+    barrelLevel: 1,
+    engineLevel: 0,
+    ballisticsLevel: 1,
+  });
+  const [showHangar, setShowHangar] = useState(false);
+  const [graphics, setGraphics] = useState<GraphicsSettings>({
+    shadows: true,
+    ssao: true,
+    bloom: true,
+    motionBlur: true,
+    rayTracedReflections: true,
+    renderScale: 1,
+  });
+
+  const [hud, setHud] = useState<HudSnapshot | null>(null);
+
+  // Mount Babylon.js engine and scene exactly once
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const autostart = params.get('autostart') === '1';
+    const initialLevel = params.get('level') ?? LEVELS[0].id;
+    const validLevel = LEVELS.some((l) => l.id === initialLevel) ? initialLevel : LEVELS[0].id;
+    setSelectedLevelId(validLevel);
+
+    const initialPhase = autostart ? 'playing' : 'title';
+    document.body.dataset.state = initialPhase;
+
+    const ctrl = new BattlefieldController(canvas, livery, upgrades, (snapshot) => {
+      setHud(snapshot);
+    });
+    controllerRef.current = ctrl;
+    void ctrl.init(initialPhase, validLevel);
+
+    return () => {
+      ctrl.dispose();
+      controllerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleSelectLevel = useCallback((id: string) => {
+    setSelectedLevelId(id);
+    controllerRef.current?.loadLevel(id, 'title');
+  }, []);
+
+  const handleStartBattle = useCallback(() => {
+    setShowHangar(false);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    controllerRef.current?.startGame(selectedLevelId, livery, upgrades);
+  }, [selectedLevelId, livery, upgrades]);
+
+  const handleChangeLivery = useCallback(
+    (next: TankLivery) => {
+      setLivery(next);
+      controllerRef.current?.updateCustomizations(next, upgrades);
+    },
+    [upgrades]
+  );
+
+  const handleChangeUpgrades = useCallback(
+    (next: TankUpgrades) => {
+      setUpgrades(next);
+      controllerRef.current?.updateCustomizations(livery, next);
+    },
+    [livery]
+  );
+
+  const handleUpdateGraphics = useCallback((next: GraphicsSettings) => {
+    setGraphics(next);
+    controllerRef.current?.applyGraphicsSettings(next);
+  }, []);
+
+  const handlePauseToggle = useCallback(() => {
+    const phase = hud?.phase ?? 'title';
+    if (phase === 'playing') {
+      controllerRef.current?.setPhase('paused');
+    } else if (phase === 'paused') {
+      controllerRef.current?.setPhase('playing');
+      canvasRef.current?.focus();
+    }
+  }, [hud?.phase]);
+
+  // Global keyboard shortcuts for Title start and Pause toggle
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const phase = hud?.phase ?? 'title';
+      if (phase === 'title' && !showHangar && (e.code === 'Enter' || e.code === 'Space')) {
+        e.preventDefault();
+        handleStartBattle();
+      } else if ((phase === 'playing' || phase === 'paused') && (e.code === 'Escape' || e.code === 'KeyP')) {
+        e.preventDefault();
+        handlePauseToggle();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hud?.phase, showHangar, handleStartBattle, handlePauseToggle]);
+
+  const activeLevel = LEVELS.find((l) => l.id === (hud?.levelId ?? selectedLevelId)) ?? LEVELS[0];
+  const currentIdx = LEVELS.findIndex((l) => l.id === activeLevel.id);
+  const nextLevel = currentIdx >= 0 && currentIdx + 1 < LEVELS.length ? LEVELS[currentIdx + 1] : null;
+  const phase = hud?.phase ?? 'title';
+
+  return (
+    <main className="relative w-screen h-screen overflow-hidden bg-stone-950">
+      <canvas
+        ref={canvasRef}
+        data-testid="battlefield-canvas"
+        tabIndex={0}
+        className="block w-full h-full outline-none"
+      />
+
+      {phase === 'title' && (
+        <TitleOverlay
+          levels={LEVELS}
+          selectedLevelId={selectedLevelId}
+          onSelectLevel={handleSelectLevel}
+          onStartBattle={handleStartBattle}
+          onOpenHangar={() => setShowHangar(true)}
+          livery={livery}
+          upgrades={upgrades}
+        />
+      )}
+
+      {showHangar && phase === 'title' && (
+        <HangarModal
+          livery={livery}
+          upgrades={upgrades}
+          onChangeLivery={handleChangeLivery}
+          onChangeUpgrades={handleChangeUpgrades}
+          onClose={() => setShowHangar(false)}
+        />
+      )}
+
+      {phase === 'playing' && hud && (
+        <BattleHud
+          hud={hud}
+          level={activeLevel}
+          onSelectAmmo={(ammo: AmmoType) => controllerRef.current?.selectAmmo(ammo)}
+          onSetCameraMode={(mode: CameraMode) => controllerRef.current?.setCameraMode(mode)}
+          onToggleTrackProjectile={() =>
+            controllerRef.current?.setTrackProjectile(!hud.trackProjectile)
+          }
+          onSetAim={(pitchDeg, power, yawDeg) =>
+            controllerRef.current?.setAimControls(pitchDeg, power, yawDeg)
+          }
+          onFire={() => controllerRef.current?.fireCurrentTank()}
+          onToggleMute={() => controllerRef.current?.toggleMute()}
+          onPause={() => controllerRef.current?.setPhase('paused')}
+        />
+      )}
+
+      {phase === 'paused' && hud && (
+        <PauseModal
+          graphics={graphics}
+          engineBackend={hud.engineBackend}
+          onUpdateGraphics={handleUpdateGraphics}
+          onResume={() => {
+            controllerRef.current?.setPhase('playing');
+            canvasRef.current?.focus();
+          }}
+          onRestart={() => controllerRef.current?.startGame(activeLevel.id, livery, upgrades)}
+          onTitle={() => controllerRef.current?.loadLevel(activeLevel.id, 'title')}
+        />
+      )}
+
+      {phase === 'gameover' && hud?.stats && (
+        <GameOverModal
+          stats={hud.stats}
+          hasNextLevel={Boolean(nextLevel)}
+          onPlayAgain={() => controllerRef.current?.startGame(activeLevel.id, livery, upgrades)}
+          onNextLevel={() => {
+            if (nextLevel) {
+              setSelectedLevelId(nextLevel.id);
+              controllerRef.current?.startGame(nextLevel.id, livery, upgrades);
+            }
+          }}
+          onTitle={() => controllerRef.current?.loadLevel(activeLevel.id, 'title')}
+        />
+      )}
+    </main>
+  );
+}

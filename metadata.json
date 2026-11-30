@@ -1,0 +1,6 @@
+{
+  "name": "Iron Trajectory",
+  "description": "Turn-based 2.5D WebGPU artillery tank warfare with destructible terrain, dynamic weather physics, customizable tank liveries, and tactical cover.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
