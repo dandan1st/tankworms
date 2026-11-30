@@ -2,7 +2,7 @@ import type { GraphicsSettings, MatchStats } from '../game/types';
 
 interface PauseModalProps {
   graphics: GraphicsSettings;
-  engineBackend: 'WebGPU' | 'WebGL2';
+  engineBackend: 'WebGL2';
   onUpdateGraphics: (next: GraphicsSettings) => void;
   onResume: () => void;
   onRestart: () => void;
@@ -22,7 +22,7 @@ export function PauseModal({
     { key: 'ssao', label: 'Ambient Occlusion (SSAO2)', desc: 'Screen-space depth crevice shadowing' },
     { key: 'bloom', label: 'Bloom & ACES Filmic', desc: 'HDR explosive glow and tone mapping' },
     { key: 'motionBlur', label: 'Motion Blur', desc: 'Velocity blur during fast pans & tracking' },
-    { key: 'rayTracedReflections', label: 'Ray-Traced Reflections', desc: 'Water planar & WebGPU SSR reflections' },
+    { key: 'rayTracedReflections', label: 'Screen-Space & Water Reflections', desc: 'Planar water mirror & WebGL2 SSR reflections' },
   ];
 
   return (

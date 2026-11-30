@@ -1,5 +1,3 @@
-import type { GraphicsCompatibilitySummary } from './graphics/types';
-
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type AmmoType = 'he' | 'ap' | 'cluster' | 'smoke' | 'airstrike';
@@ -169,12 +167,12 @@ export interface HudSnapshot {
   cameraMode: CameraMode;
   trackProjectile: boolean;
   chargingPower: number | null;
-  engineBackend: 'WebGPU' | 'WebGL2';
+  engineBackend: 'WebGL2';
   lastEventBanner: string | null;
   muted: boolean;
   stats: MatchStats | null;
   resolvedGraphics?: GraphicsSettings;
-  graphicsCompatibility?: GraphicsCompatibilitySummary;
+  engineError?: string | null;
 }
 
 export const AMMO_SPECS: Record<AmmoType, AmmoSpec> = {

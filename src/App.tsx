@@ -138,7 +138,25 @@ export default function App() {
         className="block w-full h-full outline-none"
       />
 
-      {phase === 'title' && (
+      {hud?.engineError && (
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center p-6 bg-stone-950/95"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="webgl2-error-heading"
+        >
+          <div className="max-w-md w-full bg-stone-900 border border-rose-500/40 rounded-lg p-6 text-stone-100 shadow-2xl">
+            <h1 id="webgl2-error-heading" className="font-display-tactical text-xl font-bold uppercase text-rose-400">
+              WebGL2 Graphics Required
+            </h1>
+            <p className="text-sm text-stone-300 mt-2 leading-relaxed">
+              {hud.engineError}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {!hud?.engineError && phase === 'title' && (
         <TitleOverlay
           levels={LEVELS}
           selectedLevelId={selectedLevelId}
