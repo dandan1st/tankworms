@@ -37,13 +37,16 @@ import {
 } from './ballistics';
 import { generateLevelCover, generateLevelHeightmap, getLevelById } from './levels';
 import {
-  buildCoverRig,
   buildStrikeJet,
   buildTankRig,
   updateTankLivery,
   type CoverRig,
   type TankRig,
 } from './meshBuilders';
+import {
+  buildCoverRigCustom,
+  buildGroundVegetationScatter,
+} from './proceduralAssets';
 import {
   checkWinnerTeam,
   computeAIFiringSolution,
@@ -52,6 +55,10 @@ import {
   getNextAliveTankId,
 } from './rules';
 import { ASSET_TEXTURES, createLoadedTexture, createProceduralNormalMap } from './textures';
+import {
+  createProceduralSky,
+  type ProceduralSkyHandles,
+} from './proceduralSky';
 import {
   applyWebGL2RenderingPipeline,
   createWebGL2Engine,
@@ -161,6 +168,8 @@ export class BattlefieldController {
   private waterMat: PBRMaterial | null = null;
   private skyDome: Mesh | null = null;
   private skyMat: StandardMaterial | null = null;
+  private proceduralSky: ProceduralSkyHandles | null = null;
+  private vegetationScatter: TransformNode | null = null;
 
   private armorTex: Texture | null = null;
   private concreteTex: Texture | null = null;
@@ -336,13 +345,25 @@ export class BattlefieldController {
   private setupLighting() {
     if (!this.scene) return;
     this.hemiLight = new HemisphericLight('hemi-fill', new Vector3(0, 1, 0), this.scene);
-    this.hemiLight.intensity = 0.78;
-    this.hemiLight.diffuse = new Color3(0.75, 0.85, 0.98);
-    this.hemiLight.groundColor = new Color3(0.26, 0.24, 0.2);
+    this.hemiLight.intensity = 0.82;
+    const biome = this.level.biome;
+    if (biome === 'sand') {
+      this.hemiLight.diffuse = new Color3(0.92, 0.86, 0.74);
+      this.hemiLight.groundColor = new Color3(0.42, 0.32, 0.22);
+    } else if (biome === 'snow') {
+      this.hemiLight.diffuse = new Color3(0.8, 0.89, 1.0);
+      this.hemiLight.groundColor = new Color3(0.35, 0.42, 0.52);
+    } else if (biome === 'coastal') {
+      this.hemiLight.diffuse = new Color3(0.84, 0.92, 0.98);
+      this.hemiLight.groundColor = new Color3(0.25, 0.35, 0.4);
+    } else {
+      this.hemiLight.diffuse = new Color3(0.84, 0.9, 0.98);
+      this.hemiLight.groundColor = new Color3(0.28, 0.34, 0.25);
+    }
 
     this.sunLight = new DirectionalLight('sun-key', new Vector3(-0.5, -0.75, 0.4), this.scene);
     this.sunLight.position = new Vector3(65, 95, -55);
-    this.sunLight.intensity = 2.8;
+    this.sunLight.intensity = this.level.sunIntensity * 1.12;
     this.sunLight.shadowMinZ = 10;
     this.sunLight.shadowMaxZ = 280;
 
@@ -353,7 +374,8 @@ export class BattlefieldController {
     this.shadowGenerator.filteringQuality = this.isSoftwareGl
       ? ShadowGenerator.QUALITY_LOW
       : ShadowGenerator.QUALITY_MEDIUM;
-    this.shadowGenerator.bias = 0.0008;
+    this.shadowGenerator.bias = 0.0006;
+    this.shadowGenerator.normalBias = 0.02;
 
     this.flashLight = new PointLight('blast-flash', new Vector3(0, -50, 0), this.scene);
     this.flashLight.diffuse = new Color3(1.0, 0.65, 0.2);
@@ -472,6 +494,8 @@ export class BattlefieldController {
     this.skyDome?.dispose();
     this.skyMat?.dispose();
     this.weatherParticles?.dispose();
+    this.vegetationScatter?.dispose();
+    this.vegetationScatter = null;
 
     // Generate heightmap & terrain mesh
     this.heights = generateLevelHeightmap(this.level);
@@ -494,10 +518,13 @@ export class BattlefieldController {
       this.syncTankRig(t, rig);
     }
 
+    // Ground vegetation scatter
+    this.vegetationScatter = buildGroundVegetationScatter(this.level, sampleH, this.scene);
+
     // Cover & Trees
     this.covers = generateLevelCover(this.level, sampleH);
     for (const c of this.covers) {
-      const crig = buildCoverRig(c, this.level, this.scene, this.shadowGenerator, this.concreteTex!);
+      const crig = buildCoverRigCustom(c, this.level, this.scene, this.shadowGenerator, this.concreteTex!);
       this.coverRigs.set(c.id, crig);
     }
 
@@ -638,30 +665,19 @@ export class BattlefieldController {
 
   private buildWaterAndSky() {
     if (!this.scene) return;
-    const { width, depth, waterLevel, skyTopColor, skyHorizonColor } = this.level;
+    const { width, depth, waterLevel } = this.level;
 
-    // Sky gradient dome
-    const sky = MeshBuilder.CreateSphere('sky-dome', { diameter: 560, segments: 24 }, this.scene);
-    const skyTex = new DynamicTexture('sky-grad', { width: 64, height: 256 }, this.scene, false);
-    const ctx = skyTex.getContext();
-    const grad = ctx.createLinearGradient(0, 0, 0, 256);
-    const toHex = (c: [number, number, number]) =>
-      `rgb(${Math.round(c[0] * 255)}, ${Math.round(c[1] * 255)}, ${Math.round(c[2] * 255)})`;
-    grad.addColorStop(0.0, toHex(skyTopColor));
-    grad.addColorStop(0.48, toHex(skyHorizonColor));
-    grad.addColorStop(1.0, toHex(skyHorizonColor));
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, 64, 256);
-    skyTex.update();
-
-    const smat = new StandardMaterial('sky-mat', this.scene);
-    smat.emissiveTexture = skyTex;
-    smat.disableLighting = true;
-    smat.backFaceCulling = false;
-    sky.material = smat;
-    sky.isPickable = false;
-    this.skyDome = sky;
-    this.skyMat = smat;
+    this.proceduralSky?.dispose();
+    this.proceduralSky = createProceduralSky(
+      this.scene,
+      this.level.biome,
+      this.weather.type,
+      this.level.skyTopColor,
+      this.level.skyHorizonColor,
+      this.level.fogColor
+    );
+    this.skyDome = this.proceduralSky.skyDome;
+    this.skyMat = this.proceduralSky.skyMat;
 
     // Water mesh
     const wMesh = MeshBuilder.CreateGround(
@@ -734,6 +750,7 @@ export class BattlefieldController {
       this.sunLight.intensity =
         this.level.sunIntensity *
         (this.weather.type === 'clear' ? 1.0 : this.weather.type === 'rain' ? 0.68 : 0.76);
+      this.proceduralSky?.updateSky(this.sunLight.direction, this.weather.type);
     }
 
     // Reactive terrain shader parameters (wetness / frost)
@@ -1931,6 +1948,10 @@ export class BattlefieldController {
     this.waterMat?.dispose();
     this.skyDome?.dispose();
     this.skyMat?.dispose();
+    this.proceduralSky?.dispose();
+    this.proceduralSky = null;
+    this.vegetationScatter?.dispose();
+    this.vegetationScatter = null;
     this.scene?.dispose();
     this.engine?.dispose();
   }
