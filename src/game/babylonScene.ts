@@ -60,6 +60,20 @@ import {
 } from './rules';
 import { ASSET_TEXTURES, createLoadedTexture, createProceduralNormalMap } from './textures';
 import {
+  createDefaultWebGPUCapabilities,
+  detectGpuCapabilities,
+} from './graphics/gpuCapabilities';
+import {
+  GraphicsCompatibilityManager,
+  validateLivePrePassRenderer,
+} from './graphics/graphicsCompatibility';
+import { emitDevGraphicsDiagnosticsReport } from './graphics/graphicsDiagnostics';
+import type {
+  GpuCapabilities,
+  GraphicsCompatibilitySummary,
+  ValidatedGraphicsPlan,
+} from './graphics/types';
+import {
   AMMO_SPECS,
   type AmmoType,
   type CameraMode,
@@ -130,6 +144,15 @@ export class BattlefieldController {
 
   private isSoftwareGl = false;
   private backend: 'WebGPU' | 'WebGL2' = 'WebGL2';
+  private gpuCapabilities: GpuCapabilities = createDefaultWebGPUCapabilities({
+    backend: 'WebGL2',
+    isSoftwareRenderer: false,
+  });
+  private graphicsCompat = new GraphicsCompatibilityManager(this.gpuCapabilities);
+  private activePlan: ValidatedGraphicsPlan | null = null;
+  private lastDiagnosticsSignature: { value: string | null } = { value: null };
+  private webgpuDeviceRef: EventTarget | null = null;
+  private webgpuUncapturedErrorListener: ((event: Event) => void) | null = null;
   private disposed = false;
   private rafId: number | null = null;
 
@@ -278,6 +301,27 @@ export class BattlefieldController {
       this.backend = 'WebGL2';
     }
 
+    // Inspect actual GPU device/adapter limits before creating any render targets or pipelines
+    this.gpuCapabilities = detectGpuCapabilities(this.engine, this.backend, this.isSoftwareGl);
+    this.graphicsCompat.updateCapabilities(this.gpuCapabilities);
+
+    if (this.backend === 'WebGPU') {
+      const wgpuDevice = (this.engine as unknown as { _device?: EventTarget })._device;
+      if (wgpuDevice && typeof wgpuDevice.addEventListener === 'function') {
+        const listener = (event: Event) => {
+          const gpuError = (event as unknown as { error?: { message?: string } }).error;
+          const msg = gpuError?.message ?? 'Unknown WebGPU validation error';
+          this.graphicsCompat.logDeduplicatedRuntimeWarning(
+            `wgpu-uncaptured:${msg}`,
+            `[WebGPU Validation Guard] Uncaptured WebGPU error: ${msg}`
+          );
+        };
+        wgpuDevice.addEventListener('uncapturederror', listener);
+        this.webgpuDeviceRef = wgpuDevice;
+        this.webgpuUncapturedErrorListener = listener;
+      }
+    }
+
     if (this.isSoftwareGl) {
       this.engine.setHardwareScalingLevel(1);
       this.graphics = {
@@ -366,7 +410,8 @@ export class BattlefieldController {
     this.sunLight.shadowMinZ = 10;
     this.sunLight.shadowMaxZ = 280;
 
-    const shadowMapSize = this.isSoftwareGl ? 512 : 2048;
+    const desiredShadowSize = this.isSoftwareGl ? 512 : 2048;
+    const shadowMapSize = Math.min(desiredShadowSize, this.gpuCapabilities.limits.maxTextureDimension2D);
     this.shadowGenerator = new ShadowGenerator(shadowMapSize, this.sunLight);
     this.shadowGenerator.usePercentageCloserFiltering = !this.isSoftwareGl;
     this.shadowGenerator.filteringQuality = this.isSoftwareGl
@@ -827,18 +872,25 @@ export class BattlefieldController {
   }
 
   public applyGraphicsSettings(next: GraphicsSettings) {
-    this.graphics = { ...next };
+    // Evaluate compatibility & device attachment budgets BEFORE constructing any render target or pipeline
+    const plan = this.graphicsCompat.evaluate(next);
+    this.activePlan = plan;
+    this.graphics = { ...plan.resolved };
+    emitDevGraphicsDiagnosticsReport(this.gpuCapabilities, plan, this.lastDiagnosticsSignature);
+
     if (!this.scene || !this.camera || !this.engine) return;
 
+    const opts = plan.pipelineOptions;
+
     // Hardware render scale
-    this.engine.setHardwareScalingLevel(this.isSoftwareGl ? 1 : 1 / next.renderScale);
+    this.engine.setHardwareScalingLevel(this.isSoftwareGl ? 1 : 1 / opts.renderScale);
 
     // Shadows
     if (this.sunLight) {
-      this.sunLight.shadowEnabled = next.shadows;
+      this.sunLight.shadowEnabled = plan.recoverable && opts.shadows;
     }
 
-    // Dispose old post pipelines cleanly
+    // Dispose old post pipelines cleanly before any PrePass rebuild
     this.defaultPipeline?.dispose();
     this.defaultPipeline = null;
     this.ssaoPipeline?.dispose();
@@ -848,14 +900,23 @@ export class BattlefieldController {
     this.motionBlur?.dispose();
     this.motionBlur = null;
 
-    // Water planar mirror reflection (Ray-Traced Reflection / Planar proxy)
+    if (!plan.recoverable) {
+      if (this.waterMat) {
+        this.waterMat.reflectionTexture = null;
+      }
+      if (this.tanks.length > 0) this.emitHud();
+      return;
+    }
+
+    // Water planar mirror reflection (isolated single-target pass; must never inherit PrePass MRT!)
     if (this.waterMat) {
-      if (next.rayTracedReflections && !this.isSoftwareGl) {
+      if (opts.planarWaterReflection && !this.isSoftwareGl) {
         if (!this.mirrorTexture) {
           this.mirrorTexture = new MirrorTexture('water-mirror', 512, this.scene, true);
           this.mirrorTexture.mirrorPlane = new Plane(0, -1, 0, this.level.waterLevel);
           this.mirrorTexture.level = 0.55;
         }
+        this.mirrorTexture.noPrePassRenderer = true;
         this.waterMat.reflectionTexture = this.mirrorTexture;
         this.refreshMirrorRenderList();
       } else {
@@ -864,62 +925,153 @@ export class BattlefieldController {
     }
 
     // Skip expensive multi-pass post-processing on CPU SwiftShader
-    if (this.isSoftwareGl) return;
-
-    try {
-      const pipeline = new DefaultRenderingPipeline('main-post', true, this.scene, [this.camera]);
-      pipeline.fxaaEnabled = true;
-      pipeline.bloomEnabled = next.bloom;
-      pipeline.bloomThreshold = 0.78;
-      pipeline.bloomWeight = 0.34;
-      pipeline.bloomKernel = 48;
-      pipeline.imageProcessingEnabled = true;
-      pipeline.imageProcessing.toneMappingEnabled = true;
-      pipeline.imageProcessing.toneMappingType = 1; // ACES
-      pipeline.imageProcessing.exposure = 1.06;
-      pipeline.imageProcessing.contrast = 1.12;
-      pipeline.imageProcessing.vignetteEnabled = true;
-      pipeline.imageProcessing.vignetteWeight = 1.15;
-      this.defaultPipeline = pipeline;
-    } catch {
-      // Safe fallback
+    if (this.isSoftwareGl) {
+      if (this.tanks.length > 0) this.emitHud();
+      return;
     }
 
-    if (next.ssao) {
+    if (opts.hdrPostProcess || opts.bloom || opts.fxaa) {
       try {
-        const ssao = new SSAO2RenderingPipeline('ssao2', this.scene, 0.5, [this.camera]);
-        ssao.radius = 2.4;
-        ssao.totalStrength = 1.15;
-        ssao.samples = 16;
-        ssao.maxZ = 240;
-        this.ssaoPipeline = ssao;
-      } catch {
-        this.ssaoPipeline = null;
+        const useHdr = opts.hdrTextureType === 'half_float';
+        const pipeline = new DefaultRenderingPipeline('main-post', useHdr, this.scene, [this.camera]);
+        pipeline.samples = 1;
+        pipeline.fxaaEnabled = opts.fxaa;
+        pipeline.bloomEnabled = opts.bloom;
+        pipeline.bloomThreshold = 0.78;
+        pipeline.bloomWeight = 0.34;
+        pipeline.bloomKernel = 48;
+        pipeline.imageProcessingEnabled = true;
+        pipeline.imageProcessing.toneMappingEnabled = true;
+        pipeline.imageProcessing.toneMappingType = 1; // ACES
+        pipeline.imageProcessing.exposure = 1.06;
+        pipeline.imageProcessing.contrast = 1.12;
+        pipeline.imageProcessing.vignetteEnabled = true;
+        pipeline.imageProcessing.vignetteWeight = 1.15;
+        this.defaultPipeline = pipeline;
+      } catch (err) {
+        this.graphicsCompat.logDeduplicatedRuntimeWarning(
+          'default-pipeline-init-failed',
+          '[WebGPU Compatibility Guard] DefaultRenderingPipeline creation skipped cleanly.',
+          err
+        );
       }
     }
 
-    if (next.motionBlur) {
+    if (opts.ssao) {
+      try {
+        const ssao = new SSAO2RenderingPipeline('ssao2', this.scene, 0.5, [this.camera]);
+        ssao.textureSamples = 1;
+        ssao.radius = 2.4;
+        ssao.totalStrength = 1.15;
+        ssao.samples = opts.ssaoSamples;
+        ssao.maxZ = 240;
+        this.ssaoPipeline = ssao;
+      } catch (err) {
+        this.ssaoPipeline = null;
+        this.graphicsCompat.logDeduplicatedRuntimeWarning(
+          'ssao2-init-failed',
+          '[WebGPU Compatibility Guard] SSAO2 initialization skipped cleanly.',
+          err
+        );
+      }
+    }
+
+    if (opts.motionBlur) {
       try {
         const mb = new MotionBlurPostProcess('motion-blur', this.scene, 1.0, this.camera);
+        mb.isObjectBased = opts.motionBlurObjectBased;
         mb.motionStrength = 0.45;
         mb.motionBlurSamples = 16;
         this.motionBlur = mb;
-      } catch {
+      } catch (err) {
         this.motionBlur = null;
+        this.graphicsCompat.logDeduplicatedRuntimeWarning(
+          'motion-blur-init-failed',
+          '[WebGPU Compatibility Guard] MotionBlur initialization skipped cleanly.',
+          err
+        );
       }
     }
 
-    if (next.rayTracedReflections && this.backend === 'WebGPU') {
+    if (opts.ssr && this.backend === 'WebGPU') {
       try {
         const ssr = new SSRRenderingPipeline('ssr-rt', this.scene, [this.camera], false);
+        ssr.samples = 1;
         ssr.reflectionSpecularFalloffExponent = 2.0;
         ssr.strength = 0.45;
         ssr.step = 2.0;
         ssr.maxSteps = 48;
         this.ssrPipeline = ssr;
-      } catch {
+      } catch (err) {
         this.ssrPipeline = null;
+        this.graphicsCompat.logDeduplicatedRuntimeWarning(
+          'ssr-init-failed',
+          '[WebGPU Compatibility Guard] SSR initialization skipped cleanly.',
+          err
+        );
       }
+    }
+
+    // Continuous runtime verification of Babylon's live PrePassRenderer MRT layout before rendering
+    this.verifyLivePrePassBudget();
+
+    if (this.tanks.length > 0) {
+      this.emitHud();
+    }
+  }
+
+  private verifyLivePrePassBudget() {
+    if (!this.scene?.prePassRenderer) return;
+    const prePass = this.scene.prePassRenderer as unknown as {
+      _isDirty?: boolean;
+      _update?: () => void;
+    };
+
+    const forceUpdateAndValidate = () => {
+      try {
+        if (prePass._isDirty && typeof prePass._update === 'function') {
+          prePass._update();
+        }
+      } catch {
+        // Ignore if camera/renderTargets not yet attached
+      }
+      return validateLivePrePassRenderer(this.scene?.prePassRenderer, this.gpuCapabilities);
+    };
+
+    let liveCheck = forceUpdateAndValidate();
+    if (!liveCheck || liveCheck.valid) return;
+
+    // Roll back highest-cost secondary MRT effects deterministically before a render pass executes
+    if (this.ssrPipeline) {
+      this.graphicsCompat.logDeduplicatedRuntimeWarning(
+        `live-mrt-ssr:${liveCheck.errors.join('|')}`,
+        `[WebGPU Compatibility Guard] Live PrePass MRT exceeded GPU limits (${liveCheck.totalBytesPerSample}/${liveCheck.maxColorAttachmentBytesPerSample}B). Disabling SSR.`
+      );
+      this.ssrPipeline.dispose();
+      this.ssrPipeline = null;
+      liveCheck = forceUpdateAndValidate();
+      if (!liveCheck || liveCheck.valid) return;
+    }
+
+    if (this.motionBlur) {
+      this.graphicsCompat.logDeduplicatedRuntimeWarning(
+        `live-mrt-mb:${liveCheck.errors.join('|')}`,
+        `[WebGPU Compatibility Guard] Live PrePass MRT still exceeded GPU limits (${liveCheck.totalBytesPerSample}/${liveCheck.maxColorAttachmentBytesPerSample}B). Disabling MotionBlur.`
+      );
+      this.motionBlur.dispose();
+      this.motionBlur = null;
+      liveCheck = forceUpdateAndValidate();
+      if (!liveCheck || liveCheck.valid) return;
+    }
+
+    if (this.ssaoPipeline) {
+      this.graphicsCompat.logDeduplicatedRuntimeWarning(
+        `live-mrt-ssao:${liveCheck.errors.join('|')}`,
+        `[WebGPU Compatibility Guard] Live PrePass MRT still exceeded GPU limits (${liveCheck.totalBytesPerSample}/${liveCheck.maxColorAttachmentBytesPerSample}B). Disabling SSAO2.`
+      );
+      this.ssaoPipeline.dispose();
+      this.ssaoPipeline = null;
+      this.graphics.ssao = false;
     }
   }
 
@@ -1895,6 +2047,21 @@ export class BattlefieldController {
         }
       : null;
 
+    const mrtPass = this.activePlan?.passes.find((p) => p.passName === 'scene-prepass-mrt');
+    const graphicsCompatibility: GraphicsCompatibilitySummary | undefined = this.activePlan
+      ? {
+          backend: this.backend,
+          preset: this.activePlan.preset,
+          maxColorAttachmentBytesPerSample:
+            this.gpuCapabilities.limits.maxColorAttachmentBytesPerSample,
+          maxColorAttachments: this.gpuCapabilities.limits.maxColorAttachments,
+          activeMrtBytesPerSample: mrtPass?.active ? mrtPass.validation.totalBytesPerSample : 0,
+          activeMrtCount: mrtPass?.active ? mrtPass.validation.colorAttachmentCount : 0,
+          disabledFeatures: this.activePlan.disabledFeatures,
+          fallbackSteps: this.activePlan.fallbackSteps,
+        }
+      : undefined;
+
     const active = this.getActiveTank();
     this.onHudUpdate({
       phase: this.phase,
@@ -1913,6 +2080,8 @@ export class BattlefieldController {
       lastEventBanner: this.lastEventBanner,
       muted: soundEngine.muted,
       stats,
+      resolvedGraphics: { ...this.graphics },
+      graphicsCompatibility,
     });
   }
 
@@ -2004,6 +2173,16 @@ export class BattlefieldController {
     window.removeEventListener('pointerup', this.onPointerUp);
     this.canvas.removeEventListener('wheel', this.onWheel);
     this.resizeObserver?.disconnect();
+
+    if (
+      this.webgpuDeviceRef &&
+      this.webgpuUncapturedErrorListener &&
+      typeof this.webgpuDeviceRef.removeEventListener === 'function'
+    ) {
+      this.webgpuDeviceRef.removeEventListener('uncapturederror', this.webgpuUncapturedErrorListener);
+      this.webgpuDeviceRef = null;
+      this.webgpuUncapturedErrorListener = null;
+    }
 
     this.defaultPipeline?.dispose();
     this.ssaoPipeline?.dispose();

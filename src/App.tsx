@@ -180,7 +180,7 @@ export default function App() {
 
       {phase === 'paused' && hud && (
         <PauseModal
-          graphics={graphics}
+          graphics={hud.resolvedGraphics ?? graphics}
           engineBackend={hud.engineBackend}
           onUpdateGraphics={handleUpdateGraphics}
           onResume={() => {
