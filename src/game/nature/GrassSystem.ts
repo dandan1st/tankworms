@@ -109,6 +109,7 @@ export class GrassSystem {
   private swayAccum = 0;
   private heightScaleMultiplier = 1.0;
   private qualityTier: WorldConfig['qualityTier'];
+  private lodDistanceScale = 1.0;
 
   private readonly scaleScratch = new Vector3();
   private readonly posScratch = new Vector3();
@@ -117,12 +118,13 @@ export class GrassSystem {
 
   constructor(
     scene: Scene,
-    level: LevelConfig,
+    _level: LevelConfig,
     config: WorldConfig,
     materials: NatureMaterials,
     placements: GrassPlacement[]
   ) {
     this.qualityTier = config.qualityTier;
+    this.lodDistanceScale = config.lodDistanceScale ?? 1.0;
     this.placements = placements;
     this.mesh = buildGrassClumpMesh(scene, materials);
 
@@ -138,6 +140,14 @@ export class GrassSystem {
       this.mesh.thinInstanceSetBuffer('color', this.colorBuffer, 4, true);
       this.mesh.thinInstanceRefreshBoundingInfo(false);
     }
+  }
+
+  public getActiveInstanceCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.placements.length; i++) {
+      if (this.placements[i].active) count++;
+    }
+    return count;
   }
 
   public updatePaletteColors(palette: SeasonalNaturePalette): void {
@@ -202,8 +212,10 @@ export class GrassSystem {
     camX: number,
     camZ: number
   ): void {
-    const farDistSq = this.qualityTier === 'low' ? 115 * 115 : 155 * 155;
-    const nearDistSq = 78 * 78;
+    const baseFar = this.qualityTier === 'low' ? 115 : this.qualityTier === 'ultra' ? 210 : 155;
+    const farDist = baseFar * this.lodDistanceScale;
+    const farDistSq = farDist * farDist;
+    const nearDistSq = 78 * 78 * this.lodDistanceScale * this.lodDistanceScale;
     const windSpeed = Math.hypot(windX, windZ);
     const windBend = Math.min(0.42, windSpeed * 0.028);
 
@@ -243,6 +255,11 @@ export class GrassSystem {
       Matrix.ComposeToRef(this.scaleScratch, this.rotScratch, this.posScratch, this.matScratch);
       this.matScratch.copyToArray(this.matrixBuffer, i * 16);
     }
+  }
+
+  public applyQualityConfig(config: WorldConfig): void {
+    this.qualityTier = config.qualityTier;
+    this.lodDistanceScale = config.lodDistanceScale ?? 1.0;
   }
 
   public dispose(): void {

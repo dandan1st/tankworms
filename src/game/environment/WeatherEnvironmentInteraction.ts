@@ -2,6 +2,11 @@ import { BaseTexture, Mesh, PBRMaterial, Scene } from '@babylonjs/core';
 import type { NatureManager } from '../nature/NatureManager';
 import type { LevelConfig } from '../types';
 import type { WindSample } from '../weather/WindSystem';
+import type {
+  NatureStudioConfig,
+  WaterTerrainStudioConfig,
+  WeatherParticlesStudioConfig,
+} from '../world/StudioConfig';
 import type { WorldConfig } from '../world/WorldConfig';
 import type { RgbTuple, WorldWeatherState } from '../world/WorldState';
 import { EnvironmentReactions } from './EnvironmentReactions';
@@ -24,6 +29,7 @@ export interface EnvironmentHudSnapshot {
   surface: SurfaceSimulationState;
   settings: WeatherReactionSettings;
   overrides: WeatherOverrideParams;
+  effectiveWeather: WorldWeatherState;
   water: WaterVisualParams | null;
   ice: IceVisualParams | null;
   vegetation: VegetationReactionState | null;
@@ -217,11 +223,32 @@ export class WeatherEnvironmentInteraction {
     return this.surfaceManager.getState();
   }
 
+  public setSettings(next: WeatherReactionSettings): void {
+    this.settings = { ...next };
+  }
+
+  public setOverrides(next: WeatherOverrideParams, baseWeather: WorldWeatherState): void {
+    this.overrides = { ...next };
+    this.latestEffectiveWeather = applyOverridesToWeatherState(baseWeather, this.overrides);
+  }
+
+  public getEffectiveWaterLevel(): number {
+    return this.waterSystem.getEffectiveWaterLevel();
+  }
+
+  public getActiveParticleCount(): number {
+    return this.envReactions.getActiveParticleCount();
+  }
+
   public getSnapshot(): EnvironmentHudSnapshot {
     return {
       surface: this.surfaceManager.getState(),
       settings: this.getSettings(),
       overrides: this.getOverrides(),
+      effectiveWeather: {
+        ...this.latestEffectiveWeather,
+        windDirection: { ...this.latestEffectiveWeather.windDirection },
+      },
       water: this.waterSystem.getLatestParams(),
       ice: this.iceSystem.getLatestParams(),
       vegetation: this.vegetationReactions.getLatestState(),
@@ -268,6 +295,9 @@ export class WeatherEnvironmentInteraction {
     focusX: number;
     focusZ: number;
     dt: number;
+    waterTerrainStudio?: WaterTerrainStudioConfig;
+    weatherParticlesStudio?: WeatherParticlesStudioConfig;
+    natureStudio?: NatureStudioConfig;
     onTerrainColorsNeedRefresh?: () => void;
   }): { effectiveWeather: WorldWeatherState; surface: SurfaceSimulationState } {
     const {
@@ -279,6 +309,9 @@ export class WeatherEnvironmentInteraction {
       focusX,
       focusZ,
       dt,
+      waterTerrainStudio,
+      weatherParticlesStudio,
+      natureStudio,
       onTerrainColorsNeedRefresh,
     } = params;
 
@@ -301,15 +334,25 @@ export class WeatherEnvironmentInteraction {
       settings: this.settings,
       sampleHeight,
       dt,
+      waterLevelOffset: waterTerrainStudio?.waterLevelOffset ?? 0,
+      waveIntensityScale: waterTerrainStudio?.waterWaveIntensity ?? 1.0,
+      rainSplashScale: weatherParticlesStudio?.rainSplashScale ?? 1.0,
     });
 
-    this.iceSystem.update(effectiveWeather, surface);
+    this.iceSystem.update(effectiveWeather, surface, {
+      waterLevelOffset: waterTerrainStudio?.waterLevelOffset ?? 0,
+      iceThicknessScale: waterTerrainStudio?.iceThicknessScale ?? 1.0,
+      iceCrackVisibility: waterTerrainStudio?.iceCrackVisibility ?? 1.0,
+      sampleHeight,
+    });
 
     this.groundEffects.update({
       terrainMat,
       weather: effectiveWeather,
       surface,
       reflectionScale: this.settings.waterReflectionScale,
+      puddleDistribution: waterTerrainStudio?.puddleDistribution ?? 1.0,
+      puddleDepthScale: waterTerrainStudio?.puddleDepthScale ?? 1.0,
     });
 
     this.vegetationReactions.update({
@@ -323,6 +366,7 @@ export class WeatherEnvironmentInteraction {
       focusX,
       focusZ,
       dt,
+      natureStudio,
     });
 
     this.envReactions.update({
@@ -335,6 +379,7 @@ export class WeatherEnvironmentInteraction {
       focusX,
       focusZ,
       sampleHeight,
+      impactScale: weatherParticlesStudio?.groundImpactScale ?? 1.0,
     });
 
     // Throttled terrain vertex-color refresh when accumulated surface state shifts noticeably

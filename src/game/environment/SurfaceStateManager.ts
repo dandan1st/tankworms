@@ -1,4 +1,4 @@
-import type { BiomeKind, WeatherPresetId, WorldWeatherState } from '../world/WorldState';
+import type { BiomeKind, PrecipitationType, WeatherPresetId, WorldWeatherState } from '../world/WorldState';
 
 export type SeasonOverride = 'auto' | 'spring' | 'summer' | 'autumn' | 'winter' | 'drought';
 
@@ -18,11 +18,16 @@ export interface WeatherReactionSettings {
 
 export interface WeatherOverrideParams {
   seasonOverride: SeasonOverride;
+  precipitationTypeOverride: 'auto' | PrecipitationType;
   temperatureOverride: number | null; // Celsius or null
   windSpeedOverride: number | null; // m/s or null
   windAngleDegOverride: number | null; // 0..360 or null
   precipitationIntensityOverride: number | null; // 0..1 or null
   freezeOverride: number | null; // 0..1 or null for dynamic temperature freezing
+  groundWetnessOverride: number | null; // 0..1 or null
+  mudLevelOverride: number | null; // 0..1 or null
+  snowAccumulationOverride: number | null; // 0..1 or null
+  sandDepositionOverride: number | null; // 0..1 or null
 }
 
 export interface SurfaceSimulationState {
@@ -61,11 +66,16 @@ export function createDefaultReactionSettings(): WeatherReactionSettings {
 export function createDefaultWeatherOverrides(): WeatherOverrideParams {
   return {
     seasonOverride: 'auto',
+    precipitationTypeOverride: 'auto',
     temperatureOverride: null,
     windSpeedOverride: null,
     windAngleDegOverride: null,
     precipitationIntensityOverride: null,
     freezeOverride: null,
+    groundWetnessOverride: null,
+    mudLevelOverride: null,
+    snowAccumulationOverride: null,
+    sandDepositionOverride: null,
   };
 }
 
@@ -121,6 +131,17 @@ export function applyOverridesToWeatherState(
     const rad = (overrides.windAngleDegOverride * Math.PI) / 180;
     out.windDirection = { x: Math.cos(rad), z: Math.sin(rad) };
   }
+  if (overrides.precipitationTypeOverride && overrides.precipitationTypeOverride !== 'auto') {
+    out.precipitationType = overrides.precipitationTypeOverride;
+    if (out.precipitationType === 'none') {
+      out.precipitationIntensity = 0;
+    } else if (
+      typeof overrides.precipitationIntensityOverride !== 'number' &&
+      out.precipitationIntensity < 0.25
+    ) {
+      out.precipitationIntensity = 0.65;
+    }
+  }
   if (typeof overrides.precipitationIntensityOverride === 'number') {
     out.precipitationIntensity = clamp01(overrides.precipitationIntensityOverride);
     if (out.precipitationIntensity > 0.04 && out.precipitationType === 'none') {
@@ -132,6 +153,12 @@ export function applyOverridesToWeatherState(
         out.precipitationType = 'rain';
       }
     }
+  }
+  if (typeof overrides.groundWetnessOverride === 'number') {
+    out.groundWetness = clamp01(overrides.groundWetnessOverride);
+  }
+  if (typeof overrides.snowAccumulationOverride === 'number') {
+    out.snowCoverage = clamp01(overrides.snowAccumulationOverride);
   }
   return out;
 }
@@ -154,27 +181,40 @@ export function createInitialSurfaceState(
 
   const isDrought = season === 'drought' || eff.preset === 'scorched' || eff.preset === 'sandstorm';
   const snowInit =
-    biome === 'snow'
-      ? Math.max(0.78, eff.snowCoverage)
-      : season === 'winter'
-        ? Math.max(0.58, eff.snowCoverage)
-        : eff.snowCoverage;
-
-  return {
-    groundWetness: clamp01(eff.groundWetness),
-    puddleLevel: clamp01((eff.groundWetness - 0.45) * 1.45),
-    mudLevel: clamp01((eff.groundWetness - 0.3) * 1.2),
-    snowAccumulation: clamp01(snowInit),
-    iceFreezeProgress: freezeInit,
-    iceFrostLevel: clamp01(freezeInit * 0.7 + snowInit * 0.4),
-    sandDeposition:
-      eff.precipitationType === 'sand'
+    typeof overrides.snowAccumulationOverride === 'number'
+      ? clamp01(overrides.snowAccumulationOverride)
+      : biome === 'snow'
+        ? Math.max(0.78, eff.snowCoverage)
+        : season === 'winter'
+          ? Math.max(0.58, eff.snowCoverage)
+          : eff.snowCoverage;
+  const wetInit =
+    typeof overrides.groundWetnessOverride === 'number'
+      ? clamp01(overrides.groundWetnessOverride)
+      : clamp01(eff.groundWetness);
+  const mudInit =
+    typeof overrides.mudLevelOverride === 'number'
+      ? clamp01(overrides.mudLevelOverride)
+      : clamp01((wetInit - 0.3) * 1.2);
+  const sandInit =
+    typeof overrides.sandDepositionOverride === 'number'
+      ? clamp01(overrides.sandDepositionOverride)
+      : eff.precipitationType === 'sand'
         ? clamp01(0.42 + eff.precipitationIntensity * 0.5)
         : biome === 'sand'
           ? 0.45
-          : 0,
-    soilDryness: isDrought ? 0.85 : clamp01(1 - eff.groundWetness * 1.2 - eff.humidity * 0.45),
-    foliageWetness: clamp01(eff.groundWetness * 0.9),
+          : 0;
+
+  return {
+    groundWetness: wetInit,
+    puddleLevel: clamp01((wetInit - 0.45) * 1.45),
+    mudLevel: mudInit,
+    snowAccumulation: clamp01(snowInit),
+    iceFreezeProgress: freezeInit,
+    iceFrostLevel: clamp01(freezeInit * 0.7 + snowInit * 0.4),
+    sandDeposition: sandInit,
+    soilDryness: isDrought ? 0.85 : clamp01(1 - wetInit * 1.2 - eff.humidity * 0.45),
+    foliageWetness: clamp01(wetInit * 0.9),
     branchSnowLoad: clamp01(snowInit * 0.92),
     autumnProgress: season === 'autumn' ? 1 : 0,
     winterDormancy: season === 'winter' ? 1 : 0,
@@ -247,7 +287,15 @@ export class SurfaceStateManager {
         ? (0.14 + rainPower * 0.24) * settings.wetnessAccumRate * intensity
         : evapRate * intensity;
 
-    s.groundWetness = moveToward(s.groundWetness, wetTarget, wetRate * safeDt);
+    if (typeof overrides.groundWetnessOverride === 'number') {
+      s.groundWetness = moveToward(
+        s.groundWetness,
+        clamp01(overrides.groundWetnessOverride),
+        0.9 * Math.max(0.5, intensity) * safeDt
+      );
+    } else {
+      s.groundWetness = moveToward(s.groundWetness, wetTarget, wetRate * safeDt);
+    }
     s.foliageWetness = moveToward(
       s.foliageWetness,
       rainPower > 0 ? clamp01(0.4 + rainPower * 0.6) : s.groundWetness * 0.65,
@@ -256,48 +304,64 @@ export class SurfaceStateManager {
 
     // Puddles form when soil saturates (>0.48) and evaporate smoothly when dry
     const puddleTarget =
-      rainPower > 0.05
+      rainPower > 0.05 || typeof overrides.groundWetnessOverride === 'number'
         ? clamp01((s.groundWetness - 0.35) * 1.55)
         : clamp01((s.groundWetness - 0.62) * 1.3);
     const puddleRate =
       (puddleTarget > s.puddleLevel
         ? (0.09 + rainPower * 0.16) * settings.wetnessAccumRate
-        : evapRate * 0.85) * intensity;
+        : evapRate * 0.85) * Math.max(0.4, intensity);
     s.puddleLevel = moveToward(s.puddleLevel, puddleTarget, puddleRate * safeDt);
 
     // Mud lingers slightly longer than puddles on soft ground
-    const mudTarget =
-      biome === 'snow' && weather.temperature < 0
-        ? 0
-        : clamp01((s.groundWetness - 0.28) * 1.35 * (biome === 'sand' ? 0.45 : 1.0));
-    s.mudLevel = moveToward(s.mudLevel, mudTarget, wetRate * 0.72 * safeDt);
+    if (typeof overrides.mudLevelOverride === 'number') {
+      s.mudLevel = moveToward(
+        s.mudLevel,
+        clamp01(overrides.mudLevelOverride),
+        0.9 * Math.max(0.5, intensity) * safeDt
+      );
+    } else {
+      const mudTarget =
+        biome === 'snow' && weather.temperature < 0
+          ? 0
+          : clamp01((s.groundWetness - 0.28) * 1.35 * (biome === 'sand' ? 0.45 : 1.0));
+      s.mudLevel = moveToward(s.mudLevel, mudTarget, wetRate * 0.72 * safeDt);
+    }
 
     // 2. Snow Accumulation & Melting
     const isSnowing = weather.precipitationType === 'snow' && weather.precipitationIntensity > 0.05;
     const belowZero = weather.temperature <= 1.0;
     const snowTarget =
-      isSnowing && belowZero
-        ? clamp01(Math.max(weather.snowCoverage, 0.55 + weather.precipitationIntensity * 0.45))
-        : belowZero
-          ? clamp01(Math.max(weather.snowCoverage, season === 'winter' ? 0.78 : s.snowAccumulation))
-          : 0;
+      typeof overrides.snowAccumulationOverride === 'number'
+        ? clamp01(overrides.snowAccumulationOverride)
+        : isSnowing && belowZero
+          ? clamp01(Math.max(weather.snowCoverage, 0.55 + weather.precipitationIntensity * 0.45))
+          : belowZero
+            ? clamp01(Math.max(weather.snowCoverage, season === 'winter' ? 0.78 : s.snowAccumulation))
+            : 0;
 
     const meltRate = Math.max(0.015, (weather.temperature - 1.0) * 0.016 + weather.sunlightIntensity * 0.02);
     const snowRate =
-      snowTarget > s.snowAccumulation
-        ? (0.08 + weather.precipitationIntensity * 0.18) * settings.snowAccumRate * intensity
-        : meltRate * intensity;
+      typeof overrides.snowAccumulationOverride === 'number'
+        ? 0.9 * Math.max(0.5, intensity)
+        : snowTarget > s.snowAccumulation
+          ? (0.08 + weather.precipitationIntensity * 0.18) * settings.snowAccumRate * intensity
+          : meltRate * intensity;
     s.snowAccumulation = moveToward(s.snowAccumulation, snowTarget, snowRate * safeDt);
 
     // Melting snow boosts ground wetness slightly!
-    if (snowTarget < s.snowAccumulation && weather.temperature > 1.0) {
+    if (
+      typeof overrides.groundWetnessOverride !== 'number' &&
+      snowTarget < s.snowAccumulation &&
+      weather.temperature > 1.0
+    ) {
       s.groundWetness = clamp01(s.groundWetness + 0.03 * intensity * safeDt);
     }
 
     s.branchSnowLoad = moveToward(
       s.branchSnowLoad,
       clamp01(s.snowAccumulation * (1 - Math.min(0.45, Math.max(0, (weather.windSpeed - 12) * 0.03)))),
-      snowRate * 1.15 * safeDt
+      Math.max(0.2, snowRate * 1.15) * safeDt
     );
 
     // 3. Water Freezing & Thawing
@@ -305,7 +369,7 @@ export class SurfaceStateManager {
       s.iceFreezeProgress = moveToward(
         s.iceFreezeProgress,
         clamp01(overrides.freezeOverride),
-        0.55 * intensity * safeDt
+        0.55 * Math.max(0.5, intensity) * safeDt
       );
     } else {
       const freezeTarget =
@@ -323,20 +387,26 @@ export class SurfaceStateManager {
     s.iceFrostLevel = moveToward(
       s.iceFrostLevel,
       frostTarget,
-      0.16 * Math.max(0.5, settings.freezeRate) * intensity * safeDt
+      0.16 * Math.max(0.5, settings.freezeRate) * Math.max(0.5, intensity) * safeDt
     );
 
     // 4. Sandstorm Deposition & Weathering
     const isSandstorm =
       weather.precipitationType === 'sand' && weather.precipitationIntensity > 0.05;
-    const sandTarget = isSandstorm
-      ? clamp01(0.45 + weather.precipitationIntensity * 0.55)
-      : biome === 'sand'
-        ? 0.42
-        : 0;
-    const sandRate = isSandstorm
-      ? (0.12 + weather.precipitationIntensity * 0.22) * settings.sandAccumRate * intensity
-      : (0.04 + rainPower * 0.14) * settings.sandAccumRate * intensity;
+    const sandTarget =
+      typeof overrides.sandDepositionOverride === 'number'
+        ? clamp01(overrides.sandDepositionOverride)
+        : isSandstorm
+          ? clamp01(0.45 + weather.precipitationIntensity * 0.55)
+          : biome === 'sand'
+            ? 0.42
+            : 0;
+    const sandRate =
+      typeof overrides.sandDepositionOverride === 'number'
+        ? 0.9 * Math.max(0.5, intensity)
+        : isSandstorm
+          ? (0.12 + weather.precipitationIntensity * 0.22) * settings.sandAccumRate * intensity
+          : (0.04 + rainPower * 0.14) * settings.sandAccumRate * intensity;
     s.sandDeposition = moveToward(s.sandDeposition, sandTarget, sandRate * safeDt);
 
     // 5. Drought & Soil Drying

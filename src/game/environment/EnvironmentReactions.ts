@@ -32,11 +32,22 @@ export function computeAmbientDebrisProfile(
   surface: SurfaceSimulationState,
   seasonal: SeasonalVisualProfile,
   settings: WeatherReactionSettings,
-  qualityTier: WorldQualityTier
+  qualityTier: WorldQualityTier,
+  impactScale = 1.0
 ): AmbientDebrisProfile {
-  const scale = qualityTier === 'low' ? 0.45 : qualityTier === 'medium' ? 0.75 : 1.0;
+  const scale =
+    qualityTier === 'low'
+      ? 0.45
+      : qualityTier === 'medium'
+        ? 0.75
+        : qualityTier === 'ultra'
+          ? 1.35
+          : 1.0;
   const windNorm = clamp01((weather.windSpeed - 2.5) / 11);
-  const reactScale = Math.max(0, Math.min(2, settings.reactionIntensity * settings.windResponseScale));
+  const reactScale = Math.max(
+    0,
+    Math.min(2.5, settings.reactionIntensity * settings.windResponseScale * impactScale)
+  );
 
   if (seasonal.leafFallIntensity > 0.12 && biome !== 'sand') {
     return {
@@ -142,6 +153,10 @@ export class EnvironmentReactions {
     this.qualityTier = config.qualityTier;
   }
 
+  public getActiveParticleCount(): number {
+    return this.debrisPs.isStarted() ? this.debrisPs.getActiveCount() : 0;
+  }
+
   public update(params: {
     biome: BiomeKind;
     weather: WorldWeatherState;
@@ -152,6 +167,7 @@ export class EnvironmentReactions {
     focusX: number;
     focusZ: number;
     sampleHeight: (x: number, z: number) => number;
+    impactScale?: number;
   }): AmbientDebrisProfile {
     const {
       biome,
@@ -163,6 +179,7 @@ export class EnvironmentReactions {
       focusX,
       focusZ,
       sampleHeight,
+      impactScale = 1.0,
     } = params;
 
     const profile = computeAmbientDebrisProfile(
@@ -171,7 +188,8 @@ export class EnvironmentReactions {
       surface,
       seasonal,
       settings,
-      this.qualityTier
+      this.qualityTier,
+      impactScale
     );
 
     if (profile.mode === 'none' || profile.emitRate <= 0.5) {

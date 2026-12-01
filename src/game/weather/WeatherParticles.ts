@@ -5,6 +5,7 @@ import {
   Scene,
   Vector3,
 } from '@babylonjs/core';
+import type { WeatherParticlesStudioConfig } from '../world/StudioConfig';
 import type { WorldConfig, WorldQualityTier } from '../world/WorldConfig';
 import type { PrecipitationType, WorldWeatherState } from '../world/WorldState';
 import type { WindSample } from './WindSystem';
@@ -38,36 +39,46 @@ export function computeWeatherParticleProfile(
   weather: WorldWeatherState,
   wind: WindSample,
   maxParticles: number,
-  qualityTier: WorldQualityTier
+  qualityTier: WorldQualityTier,
+  studio?: Partial<WeatherParticlesStudioConfig>
 ): WeatherParticleProfile {
   const type: PrecipitationType =
     weather.precipitationIntensity <= 0.02 ? 'none' : weather.precipitationType;
   const intensity = clamp01(weather.precipitationIntensity);
-  const densityScale = qualityTier === 'low' ? 0.58 : qualityTier === 'medium' ? 0.82 : 1.0;
+  const densityScale =
+    (studio?.particleDensityScale ?? 1.0) *
+    (qualityTier === 'ultra' ? 1.15 : 1.0);
+  const sizeScale = studio?.particleSizeScale ?? 1.0;
+  const speedScale = studio?.particleSpeedScale ?? 1.0;
+  const lifeScale = studio?.particleLifetimeScale ?? 1.0;
+  const windInfluence = studio?.particleWindInfluence ?? 1.0;
+  const splashScale = studio?.rainSplashScale ?? 1.0;
 
   // Distance-reduced focused volume centered around camera target instead of sprawling full map
-  const boxHalfX = qualityTier === 'low' ? 38 : 66;
-  const boxHalfZ = qualityTier === 'low' ? 22 : 36;
+  const boxHalfX = qualityTier === 'low' ? 38 : qualityTier === 'ultra' ? 76 : 66;
+  const boxHalfZ = qualityTier === 'low' ? 22 : qualityTier === 'ultra' ? 44 : 36;
   const lowBoost = qualityTier === 'low' ? 0.85 : qualityTier === 'medium' ? 0.88 : 1.0;
+  const wx = wind.x * windInfluence;
+  const wz = wind.z * windInfluence;
 
   if (type === 'rain') {
     return {
       type,
-      emitRate: maxParticles * 0.95 * intensity * lowBoost,
-      splashEmitRate: maxParticles * 0.22 * intensity * lowBoost,
-      minSize: 0.45,
-      maxSize: 0.95,
-      minLifeTime: 0.85,
-      maxLifeTime: 1.35,
+      emitRate: maxParticles * 0.95 * intensity * lowBoost * densityScale,
+      splashEmitRate: maxParticles * 0.22 * intensity * lowBoost * densityScale * splashScale,
+      minSize: 0.45 * sizeScale,
+      maxSize: 0.95 * sizeScale,
+      minLifeTime: 0.85 * lifeScale,
+      maxLifeTime: 1.35 * lifeScale,
       emitterHeight: 30,
       boxHalfX,
       boxHalfZ,
-      minVelX: wind.x * 0.95 - 1.5,
-      maxVelX: wind.x * 1.18 + 1.5,
-      minVelY: -36,
-      maxVelY: -28,
-      minVelZ: wind.z * 0.65 - 1.0,
-      maxVelZ: wind.z * 0.85 + 1.0,
+      minVelX: (wx * 0.95 - 1.5) * speedScale,
+      maxVelX: (wx * 1.18 + 1.5) * speedScale,
+      minVelY: -36 * speedScale,
+      maxVelY: -28 * speedScale,
+      minVelZ: (wz * 0.65 - 1.0) * speedScale,
+      maxVelZ: (wz * 0.85 + 1.0) * speedScale,
       color1: [0.8, 0.9, 1.0, 0.68 * intensity],
       color2: [0.68, 0.82, 0.96, 0.42 * intensity],
     };
@@ -76,21 +87,21 @@ export function computeWeatherParticleProfile(
   if (type === 'hail') {
     return {
       type,
-      emitRate: maxParticles * 0.82 * intensity * lowBoost,
-      splashEmitRate: maxParticles * 0.24 * intensity * lowBoost,
-      minSize: 0.24,
-      maxSize: 0.48,
-      minLifeTime: 0.85,
-      maxLifeTime: 1.25,
+      emitRate: maxParticles * 0.82 * intensity * lowBoost * densityScale,
+      splashEmitRate: maxParticles * 0.24 * intensity * lowBoost * densityScale * splashScale,
+      minSize: 0.24 * sizeScale,
+      maxSize: 0.48 * sizeScale,
+      minLifeTime: 0.85 * lifeScale,
+      maxLifeTime: 1.25 * lifeScale,
       emitterHeight: 32,
       boxHalfX,
       boxHalfZ,
-      minVelX: wind.x * 0.8 - 1.5,
-      maxVelX: wind.x * 1.05 + 1.5,
-      minVelY: -44,
-      maxVelY: -34,
-      minVelZ: wind.z * 0.6 - 1.0,
-      maxVelZ: wind.z * 0.8 + 1.0,
+      minVelX: (wx * 0.8 - 1.5) * speedScale,
+      maxVelX: (wx * 1.05 + 1.5) * speedScale,
+      minVelY: -44 * speedScale,
+      maxVelY: -34 * speedScale,
+      minVelZ: (wz * 0.6 - 1.0) * speedScale,
+      maxVelZ: (wz * 0.8 + 1.0) * speedScale,
       color1: [0.92, 0.96, 1.0, 0.85 * intensity],
       color2: [0.76, 0.85, 0.96, 0.6 * intensity],
     };
@@ -99,22 +110,21 @@ export function computeWeatherParticleProfile(
   if (type === 'sand') {
     return {
       type,
-      emitRate: maxParticles * 0.78 * intensity * lowBoost,
-      splashEmitRate: maxParticles * 0.2 * intensity * lowBoost,
-      minSize: 0.45,
-      maxSize: 1.25,
-      minLifeTime: 1.15,
-      maxLifeTime: 2.0,
+      emitRate: maxParticles * 0.78 * intensity * lowBoost * densityScale,
+      splashEmitRate: maxParticles * 0.2 * intensity * lowBoost * densityScale * splashScale,
+      minSize: 0.45 * sizeScale,
+      maxSize: 1.25 * sizeScale,
+      minLifeTime: 1.15 * lifeScale,
+      maxLifeTime: 2.0 * lifeScale,
       emitterHeight: 11,
       boxHalfX: boxHalfX * 0.95,
       boxHalfZ: boxHalfZ * 0.85,
-      minVelX: wind.x * 1.55,
-      maxVelX: wind.x * 2.15,
-      minVelY: -1.6,
-      maxVelY: 1.4,
-      minVelZ: wind.z * 0.9 - 1.8,
-      maxVelZ: wind.z * 1.2 + 1.8,
-      // Natural warm ochre dust under BLENDMODE_STANDARD
+      minVelX: wx * 1.55 * speedScale,
+      maxVelX: wx * 2.15 * speedScale,
+      minVelY: -1.6 * speedScale,
+      maxVelY: 1.4 * speedScale,
+      minVelZ: (wz * 0.9 - 1.8) * speedScale,
+      maxVelZ: (wz * 1.2 + 1.8) * speedScale,
       color1: [0.78, 0.61, 0.38, 0.42 * intensity],
       color2: [0.64, 0.48, 0.3, 0.22 * intensity],
     };
@@ -123,21 +133,22 @@ export function computeWeatherParticleProfile(
   if (type === 'snow') {
     return {
       type,
-      emitRate: maxParticles * 0.9 * intensity * lowBoost,
-      splashEmitRate: wind.speed > 7 ? maxParticles * 0.16 * intensity * lowBoost : 0,
-      minSize: 0.32,
-      maxSize: 0.85,
-      minLifeTime: 1.9,
-      maxLifeTime: 3.1,
+      emitRate: maxParticles * 0.9 * intensity * lowBoost * densityScale,
+      splashEmitRate:
+        wind.speed > 7 ? maxParticles * 0.16 * intensity * lowBoost * densityScale * splashScale : 0,
+      minSize: 0.32 * sizeScale,
+      maxSize: 0.85 * sizeScale,
+      minLifeTime: 1.9 * lifeScale,
+      maxLifeTime: 3.1 * lifeScale,
       emitterHeight: 28,
       boxHalfX,
       boxHalfZ,
-      minVelX: wind.x * 1.05 - 2.4,
-      maxVelX: wind.x * 1.45 + 2.4,
-      minVelY: -12.0,
-      maxVelY: -6.5,
-      minVelZ: wind.z * 0.85 - 2.0,
-      maxVelZ: wind.z * 1.15 + 2.0,
+      minVelX: (wx * 1.05 - 2.4) * speedScale,
+      maxVelX: (wx * 1.45 + 2.4) * speedScale,
+      minVelY: -12.0 * speedScale,
+      maxVelY: -6.5 * speedScale,
+      minVelZ: (wz * 0.85 - 2.0) * speedScale,
+      maxVelZ: (wz * 1.15 + 2.0) * speedScale,
       color1: [0.95, 0.98, 1.0, 0.86 * intensity],
       color2: [0.84, 0.91, 0.98, 0.54 * intensity],
     };
@@ -202,7 +213,8 @@ export class StormLightningScheduler {
   public update(
     dt: number,
     weather: WorldWeatherState,
-    enabled: boolean
+    enabled: boolean,
+    studio?: Partial<WeatherParticlesStudioConfig>
   ): {
     flashIntensity: number;
     lightningTriggered: LightningEventInfo | null;
@@ -234,22 +246,30 @@ export class StormLightningScheduler {
       flashIntensity = this.flashPeak * Math.min(1, pulse1 + pulse2);
     }
 
-    if (enabled && this.isStormEligible(weather)) {
-      this.cooldownSeconds -= dt;
+    const effectiveEnabled = enabled && (studio?.lightningEnabled ?? true);
+    const freqScale = Math.max(0.1, studio?.lightningFrequencyScale ?? 1.0);
+    const intensityScale = Math.max(0.1, studio?.lightningIntensityScale ?? 1.0);
+    const thunderFreqScale = Math.max(0.1, studio?.thunderFrequencyScale ?? 1.0);
+    const thunderDelayScale = Math.max(0.1, studio?.thunderDelayScale ?? 1.0);
+
+    if (effectiveEnabled && this.isStormEligible(weather)) {
+      this.cooldownSeconds -= dt * freqScale;
       if (this.cooldownSeconds <= 0) {
         this.cooldownSeconds = 5.5 + this.rng() * 8.5;
         this.flashTimer = 0.36;
-        this.flashPeak = 0.72 + this.rng() * 0.28;
+        this.flashPeak = Math.min(1.8, (0.72 + this.rng() * 0.28) * intensityScale);
 
         // Speed of sound ~ 343 m/s -> 300m..1400m yields ~0.87s..4.08s delay
         const distanceMeters = 300 + this.rng() * 1100;
-        const thunderDelaySeconds = distanceMeters / 343;
+        const thunderDelaySeconds = (distanceMeters / 343) * thunderDelayScale;
 
-        this.pendingThunders.push({
-          remaining: thunderDelaySeconds,
-          intensity: this.flashPeak,
-          distanceMeters,
-        });
+        if (thunderFreqScale >= 1 || this.rng() <= thunderFreqScale) {
+          this.pendingThunders.push({
+            remaining: thunderDelaySeconds,
+            intensity: Math.min(1.5, this.flashPeak),
+            distanceMeters,
+          });
+        }
 
         lightningTriggered = {
           intensity: this.flashPeak,
@@ -387,6 +407,10 @@ export class WeatherParticles {
     return this.currentFlashIntensity;
   }
 
+  public getActiveParticleCount(): number {
+    return this.primaryPs.particles.length + this.impactPs.particles.length;
+  }
+
   public update(params: {
     weather: WorldWeatherState;
     wind: WindSample;
@@ -396,6 +420,7 @@ export class WeatherParticles {
     waterLevel: number;
     dt: number;
     enableLightning: boolean;
+    studio?: Partial<WeatherParticlesStudioConfig>;
     onLightning?: (info: LightningEventInfo) => void;
     onThunder?: (info: ThunderTriggerInfo) => void;
   }): number {
@@ -408,12 +433,13 @@ export class WeatherParticles {
       waterLevel,
       dt,
       enableLightning,
+      studio,
       onLightning,
       onThunder,
     } = params;
 
     // 1. Storm lightning + speed-of-sound delayed thunder
-    const storm = this.lightningScheduler.update(dt, weather, enableLightning);
+    const storm = this.lightningScheduler.update(dt, weather, enableLightning, studio);
     this.currentFlashIntensity = storm.flashIntensity;
     if (storm.lightningTriggered) {
       onLightning?.(storm.lightningTriggered);
@@ -427,10 +453,11 @@ export class WeatherParticles {
       weather,
       wind,
       this.maxParticles,
-      this.qualityTier
+      this.qualityTier,
+      studio
     );
 
-    if (profile.type === 'none') {
+    if (profile.type === 'none' || profile.emitRate <= 0.1) {
       if (this.activeType !== 'none') {
         this.primaryPs.emitRate = 0;
         this.primaryPs.stop();

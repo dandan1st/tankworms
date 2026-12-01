@@ -1,9 +1,12 @@
 import {
   Color3,
+  ColorCurves,
   DefaultRenderingPipeline,
   DirectionalLight,
   HemisphericLight,
+  Scene,
 } from '@babylonjs/core';
+import type { AtmosphereStudioConfig, LightingStudioConfig } from '../world/StudioConfig';
 import type { BiomeKind, RgbTuple, WorldWeatherState } from '../world/WorldState';
 import type { SunProfile, TimeOfDayPreset } from './SunSystem';
 
@@ -12,6 +15,7 @@ export interface AtmosphericLightingResult {
   hemiIntensity: number;
   hemiDiffuse: RgbTuple;
   hemiGroundColor: RgbTuple;
+  ambientColor: RgbTuple;
   exposure: number;
   contrast: number;
 }
@@ -47,7 +51,9 @@ export function computeAtmosphericLighting(
   biome: BiomeKind,
   lightningFlash: number,
   baseSunIntensity: number,
-  baseHemiIntensity: number
+  baseHemiIntensity: number,
+  atmStudio?: Partial<AtmosphereStudioConfig>,
+  lightStudio?: Partial<LightingStudioConfig>
 ): AtmosphericLightingResult {
   // Storm & heavy cloud attenuation of direct sunlight
   const stormAttenuation = clamp(
@@ -57,12 +63,14 @@ export function computeAtmosphericLighting(
   );
 
   const flash = clamp(lightningFlash, 0, 1);
+  const sunScale = atmStudio?.sunIntensityScale ?? 1.0;
   const sunIntensity =
-    baseSunIntensity *
+    (baseSunIntensity *
       weather.sunlightIntensity *
       sunProfile.directIntensityScale *
       stormAttenuation +
-    flash * baseSunIntensity * 1.45;
+      flash * baseSunIntensity * 1.45) *
+    sunScale;
 
   // Balanced ambient fill: preserves shaded tank silhouettes even under heavy overcast/storms
   const todAmbientBias =
@@ -72,68 +80,106 @@ export function computeAtmosphericLighting(
         ? 1.06
         : 1.0;
 
-  const hemiIntensity = clamp(
+  const hemiScale = lightStudio?.hemiIntensityScale ?? 1.0;
+  const ambientScale = lightStudio?.ambientIntensityScale ?? 1.0;
+  const ambientHemiMod = 0.65 + 0.35 * ambientScale;
+  const baseHemi = clamp(
     baseHemiIntensity * weather.ambientIntensity * todAmbientBias + flash * 0.65,
     baseHemiIntensity * 0.55,
     baseHemiIntensity * 1.35
   );
+  const hemiIntensity = clamp(baseHemi * hemiScale * ambientHemiMod, 0.08, baseHemiIntensity * 3.0);
 
   // Sky-colored diffuse fill blended with horizon & storm slate
-  const skyFillBase: RgbTuple = [
-    clamp(weather.skyHorizonColor[0] * 0.55 + weather.skyTopColor[0] * 0.2 + 0.28, 0.32, 1),
-    clamp(weather.skyHorizonColor[1] * 0.55 + weather.skyTopColor[1] * 0.2 + 0.28, 0.35, 1),
-    clamp(weather.skyHorizonColor[2] * 0.55 + weather.skyTopColor[2] * 0.2 + 0.3, 0.38, 1),
-  ];
+  const skyFillBase: RgbTuple = lightStudio?.hemiDiffuseOverride
+    ? [...lightStudio.hemiDiffuseOverride]
+    : [
+        clamp(weather.skyHorizonColor[0] * 0.55 + weather.skyTopColor[0] * 0.2 + 0.28, 0.32, 1),
+        clamp(weather.skyHorizonColor[1] * 0.55 + weather.skyTopColor[1] * 0.2 + 0.28, 0.35, 1),
+        clamp(weather.skyHorizonColor[2] * 0.55 + weather.skyTopColor[2] * 0.2 + 0.3, 0.38, 1),
+      ];
   const hemiDiffuse =
     flash > 0.01 ? lerp3(skyFillBase, [0.85, 0.92, 1.0], flash * 0.7) : skyFillBase;
 
   // Ground bounce shifts toward snow reflection when snowCoverage rises, or muted dark wet mud in rain
-  const baseGround = getBiomeGroundBase(biome);
-  const wetDarken = 1 - weather.groundWetness * 0.22;
-  let groundColor: RgbTuple = [
-    baseGround[0] * wetDarken,
-    baseGround[1] * wetDarken,
-    baseGround[2] * wetDarken,
-  ];
-  if (weather.snowCoverage > 0.15) {
-    groundColor = lerp3(groundColor, [0.46, 0.53, 0.62], weather.snowCoverage * 0.75);
-  }
-  if (timeOfDay === 'sunrise' || timeOfDay === 'sunset') {
-    groundColor = lerp3(groundColor, [0.44, 0.3, 0.24], 0.35);
+  let groundColor: RgbTuple;
+  if (lightStudio?.hemiGroundOverride) {
+    groundColor = [...lightStudio.hemiGroundOverride];
+  } else {
+    const baseGround = getBiomeGroundBase(biome);
+    const wetDarken = 1 - weather.groundWetness * 0.22;
+    groundColor = [
+      baseGround[0] * wetDarken,
+      baseGround[1] * wetDarken,
+      baseGround[2] * wetDarken,
+    ];
+    if (weather.snowCoverage > 0.15) {
+      groundColor = lerp3(groundColor, [0.46, 0.53, 0.62], weather.snowCoverage * 0.75);
+    }
+    if (timeOfDay === 'sunrise' || timeOfDay === 'sunset') {
+      groundColor = lerp3(groundColor, [0.44, 0.3, 0.24], 0.35);
+    }
   }
 
-  // Post-processing exposure/contrast tuning (subtle, never crushes shadows or blows out highlights)
+  // Scene ambient fill (tinted by studio override or neutral sky ambient)
+  const ambientColor: RgbTuple = lightStudio?.ambientColorOverride
+    ? [
+        clamp(lightStudio.ambientColorOverride[0] * 0.28 * ambientScale, 0, 1),
+        clamp(lightStudio.ambientColorOverride[1] * 0.28 * ambientScale, 0, 1),
+        clamp(lightStudio.ambientColorOverride[2] * 0.28 * ambientScale, 0, 1),
+      ]
+    : ambientScale !== 1.0
+      ? [
+          clamp(skyFillBase[0] * 0.18 * Math.max(0, ambientScale - 0.5), 0, 1),
+          clamp(skyFillBase[1] * 0.18 * Math.max(0, ambientScale - 0.5), 0, 1),
+          clamp(skyFillBase[2] * 0.18 * Math.max(0, ambientScale - 0.5), 0, 1),
+        ]
+      : [0, 0, 0];
+
+  // Post-processing exposure/contrast tuning
+  const exposureBias = lightStudio?.exposureBias ?? 1.0;
+  const contrastMul = lightStudio?.contrast ?? 1.0;
   const exposure = clamp(
-    1.04 + (weather.sunlightIntensity - 0.85) * 0.08 - weather.cloudDensity * 0.05 + flash * 0.18,
-    0.92,
-    1.25
+    (1.04 + (weather.sunlightIntensity - 0.85) * 0.08 - weather.cloudDensity * 0.05 + flash * 0.18) *
+      exposureBias,
+    0.45,
+    2.2
   );
-  const contrast = clamp(1.12 - weather.fogDensity * 14 + weather.sunlightIntensity * 0.03, 1.0, 1.2);
+  const contrast = clamp(
+    (1.12 - weather.fogDensity * 14 + weather.sunlightIntensity * 0.03) * contrastMul,
+    0.55,
+    1.85
+  );
 
   return {
     sunIntensity,
     hemiIntensity,
     hemiDiffuse,
     hemiGroundColor: groundColor,
+    ambientColor,
     exposure,
     contrast,
   };
 }
 
 export class AtmosphericLighting {
+  private scene: Scene | null = null;
   private sunLight: DirectionalLight | null = null;
   private hemiLight: HemisphericLight | null = null;
   private defaultPipeline: DefaultRenderingPipeline | null = null;
   private baseSunIntensity = 2.8;
   private baseHemiIntensity = 0.82;
+  private colorCurves = new ColorCurves();
 
   public attach(params: {
+    scene?: Scene | null;
     sunLight: DirectionalLight | null;
     hemiLight: HemisphericLight | null;
     defaultPipeline?: DefaultRenderingPipeline | null;
     baseSunIntensity: number;
     baseHemiIntensity: number;
   }): void {
+    this.scene = params.scene ?? null;
     this.sunLight = params.sunLight;
     this.hemiLight = params.hemiLight;
     this.defaultPipeline = params.defaultPipeline ?? null;
@@ -155,7 +201,10 @@ export class AtmosphericLighting {
     sunProfile: SunProfile,
     timeOfDay: TimeOfDayPreset,
     biome: BiomeKind,
-    lightningFlash = 0
+    lightningFlash = 0,
+    atmStudio?: Partial<AtmosphereStudioConfig>,
+    lightStudio?: Partial<LightingStudioConfig>,
+    baseBloomEnabled?: boolean
   ): AtmosphericLightingResult {
     const result = computeAtmosphericLighting(
       weather,
@@ -164,8 +213,18 @@ export class AtmosphericLighting {
       biome,
       lightningFlash,
       this.baseSunIntensity,
-      this.baseHemiIntensity
+      this.baseHemiIntensity,
+      atmStudio,
+      lightStudio
     );
+
+    if (this.scene) {
+      this.scene.ambientColor = new Color3(
+        result.ambientColor[0],
+        result.ambientColor[1],
+        result.ambientColor[2]
+      );
+    }
 
     if (this.sunLight) {
       this.sunLight.intensity = result.sunIntensity;
@@ -185,17 +244,63 @@ export class AtmosphericLighting {
       );
     }
 
-    if (this.defaultPipeline?.imageProcessingEnabled) {
-      this.defaultPipeline.imageProcessing.exposure = result.exposure;
-      this.defaultPipeline.imageProcessing.contrast = result.contrast;
+    if (this.defaultPipeline) {
+      if (lightStudio) {
+        if (lightStudio.bloomEnabled !== undefined && lightStudio.bloomEnabled !== null) {
+          this.defaultPipeline.bloomEnabled = lightStudio.bloomEnabled;
+        } else if (baseBloomEnabled !== undefined) {
+          this.defaultPipeline.bloomEnabled = baseBloomEnabled;
+        }
+        if (lightStudio.bloomWeight !== undefined) {
+          this.defaultPipeline.bloomWeight = lightStudio.bloomWeight;
+        }
+        if (lightStudio.bloomThreshold !== undefined) {
+          this.defaultPipeline.bloomThreshold = lightStudio.bloomThreshold;
+        }
+      }
+
+      if (this.defaultPipeline.imageProcessingEnabled) {
+        const ip = this.defaultPipeline.imageProcessing;
+        ip.exposure = result.exposure;
+        ip.contrast = result.contrast;
+
+        if (lightStudio) {
+          if (lightStudio.vignetteWeight !== undefined) {
+            ip.vignetteWeight = lightStudio.vignetteWeight;
+            ip.vignetteEnabled = lightStudio.vignetteWeight > 0.01;
+          }
+
+          const sat = lightStudio.saturation ?? 0;
+          const temp = lightStudio.colorTempShift ?? 0;
+          if (Math.abs(sat) > 0.2 || Math.abs(temp) > 0.2) {
+            this.colorCurves.globalSaturation = sat;
+            if (Math.abs(temp) > 0.2) {
+              const warm = temp > 0;
+              this.colorCurves.highlightsHue = warm ? 34 : 212;
+              this.colorCurves.highlightsDensity = Math.min(80, Math.abs(temp) * 1.1);
+              this.colorCurves.shadowsHue = warm ? 34 : 212;
+              this.colorCurves.shadowsDensity = Math.min(60, Math.abs(temp) * 0.55);
+            } else {
+              this.colorCurves.highlightsDensity = 0;
+              this.colorCurves.shadowsDensity = 0;
+            }
+            ip.colorCurves = this.colorCurves;
+            ip.colorCurvesEnabled = true;
+          } else {
+            ip.colorCurvesEnabled = false;
+          }
+        }
+      }
     }
 
     return result;
   }
 
   public dispose(): void {
+    this.scene = null;
     this.sunLight = null;
     this.hemiLight = null;
     this.defaultPipeline = null;
   }
 }
+

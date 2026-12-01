@@ -1,20 +1,16 @@
-import type { WorldWeatherState } from '../world/WorldState';
 import { soundEngine } from '../audio';
+import type { AudioStudioConfig } from '../world/StudioConfig';
+import type { WorldWeatherState } from '../world/WorldState';
 
 export class EnvironmentAudio {
-  private ctx: AudioContext | null = null;
   private noiseNode: AudioBufferSourceNode | null = null;
   private noiseGain: GainNode | null = null;
   private noiseFilter: BiquadFilterNode | null = null;
   private windOsc: OscillatorNode | null = null;
   private windGain: GainNode | null = null;
-  
+
   private currentMode: 'none' | 'rain' | 'blizzard' | 'sandstorm' | 'wind' = 'none';
   private running = false;
-
-  constructor() {
-    // Audio context is lazily initialized via soundEngine or first interaction
-  }
 
   public start(): void {
     if (this.running) return;
@@ -44,26 +40,30 @@ export class EnvironmentAudio {
     this.currentMode = 'none';
   }
 
-  public update(weather: WorldWeatherState, muted: boolean): void {
-    if (muted || !this.running) {
+  public update(
+    weather: WorldWeatherState,
+    muted: boolean,
+    audioStudio?: Partial<AudioStudioConfig>
+  ): void {
+    const enabled = audioStudio?.audioEnabled ?? true;
+    if (muted || !enabled || !this.running) {
       if (this.currentMode !== 'none') {
         this.teardownLoop();
       }
       return;
     }
 
-    const ac = (soundEngine as unknown as { ensureCtx?: () => AudioContext | null }).ensureCtx?.();
+    const ac = soundEngine.ensureCtx();
     if (!ac) {
       if (this.currentMode !== 'none') {
         this.teardownLoop();
       }
       return;
     }
-    this.ctx = ac;
 
     const precip = weather.precipitationType;
     const intensity = Math.max(0, Math.min(1, weather.precipitationIntensity));
-    const wind = Math.max(0, Math.min(25, weather.windSpeed));
+    const wind = Math.max(0, Math.min(35, weather.windSpeed));
 
     let targetMode: 'none' | 'rain' | 'blizzard' | 'sandstorm' | 'wind' = 'none';
     if (precip === 'rain' || precip === 'hail') targetMode = 'rain';
@@ -84,6 +84,10 @@ export class EnvironmentAudio {
       this.initLoop(targetMode, ac);
     }
 
+    const rainVolScale = audioStudio?.rainVolume ?? 1.0;
+    const windVolScale = audioStudio?.windVolume ?? 1.0;
+    const snowSandVolScale = audioStudio?.snowSandAmbienceVolume ?? 1.0;
+
     // Smooth gain & filter modulation based on weather parameters
     const now = ac.currentTime;
     if (this.noiseGain && this.noiseFilter) {
@@ -91,27 +95,28 @@ export class EnvironmentAudio {
       let cutoff = 800;
 
       if (targetMode === 'rain') {
-        vol = 0.04 + intensity * 0.16;
+        vol = (0.04 + intensity * 0.16) * rainVolScale;
         cutoff = 1200 + intensity * 1800;
       } else if (targetMode === 'blizzard') {
-        vol = 0.05 + intensity * 0.18 + (wind / 25) * 0.1;
+        vol = (0.05 + intensity * 0.18 + (wind / 25) * 0.1) * snowSandVolScale;
         cutoff = 550 + intensity * 900;
       } else if (targetMode === 'sandstorm') {
-        vol = 0.06 + intensity * 0.22;
+        vol = (0.06 + intensity * 0.22) * snowSandVolScale;
         cutoff = 400 + intensity * 650;
       } else if (targetMode === 'wind') {
-        vol = 0.03 + (wind / 25) * 0.12;
+        vol = (0.03 + (wind / 25) * 0.12) * windVolScale;
         cutoff = 350 + wind * 40;
       }
 
-      this.noiseGain.gain.setTargetAtTime(vol, now, 0.2);
+      this.noiseGain.gain.setTargetAtTime(Math.max(0, vol), now, 0.2);
       this.noiseFilter.frequency.setTargetAtTime(cutoff, now, 0.2);
     }
 
     if (this.windGain && this.windOsc) {
-      const windVol = wind > 3.0 ? Math.min(0.08, (wind / 25) * 0.08) : 0.001;
+      const baseWindVol = wind > 3.0 ? Math.min(0.08, (wind / 25) * 0.08) : 0.001;
+      const windVol = baseWindVol * windVolScale;
       const windFreq = 85 + wind * 12;
-      this.windGain.gain.setTargetAtTime(windVol, now, 0.3);
+      this.windGain.gain.setTargetAtTime(Math.max(0, windVol), now, 0.3);
       this.windOsc.frequency.setTargetAtTime(windFreq, now, 0.3);
     }
   }
@@ -125,7 +130,6 @@ export class EnvironmentAudio {
     for (let i = 0; i < bufferSize; i++) {
       let sample = Math.random() * 2 - 1;
       if (mode === 'rain') {
-        // Occasional sharper drops in rain noise
         if (Math.random() < 0.002) sample *= 3.5;
       }
       data[i] = sample;
@@ -143,16 +147,16 @@ export class EnvironmentAudio {
     const gain = ac.createGain();
     gain.gain.setValueAtTime(0.001, now);
 
+    const out = soundEngine.getMasterGain() ?? ac.destination;
     noise.connect(filter);
     filter.connect(gain);
-    gain.connect(ac.destination);
+    gain.connect(out);
     noise.start(now);
 
     this.noiseNode = noise;
     this.noiseFilter = filter;
     this.noiseGain = gain;
 
-    // Sub-bass wind howling oscillator for blizzard / sandstorm / wind
     if (mode !== 'rain') {
       const osc = ac.createOscillator();
       const wGain = ac.createGain();
@@ -160,7 +164,7 @@ export class EnvironmentAudio {
       osc.frequency.setValueAtTime(110, now);
       wGain.gain.setValueAtTime(0.001, now);
       osc.connect(wGain);
-      wGain.connect(ac.destination);
+      wGain.connect(out);
       osc.start(now);
       this.windOsc = osc;
       this.windGain = wGain;
@@ -169,3 +173,4 @@ export class EnvironmentAudio {
 }
 
 export const environmentAudio = new EnvironmentAudio();
+

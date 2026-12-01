@@ -37,17 +37,21 @@ function lerp3(a: RgbTuple, b: RgbTuple, t: number): RgbTuple {
 
 export function computeIceVisualParams(
   weather: WorldWeatherState,
-  surface: SurfaceSimulationState
+  surface: SurfaceSimulationState,
+  iceThicknessScale = 1.0,
+  iceCrackVisibility = 1.0
 ): IceVisualParams {
   const freeze = clamp01(surface.iceFreezeProgress);
   const frost = clamp01(surface.iceFrostLevel);
+  const thickness = Math.max(0.2, Math.min(2.5, iceThicknessScale));
+  const cracks = Math.max(0, Math.min(3.0, iceCrackVisibility));
 
   const clearIceColor: RgbTuple = [0.68, 0.84, 0.94];
   const frostedSnowColor: RgbTuple = [0.89, 0.94, 0.98];
-  const albedoColor = lerp3(clearIceColor, frostedSnowColor, frost * 0.78);
+  const albedoColor = lerp3(clearIceColor, frostedSnowColor, clamp01(frost * 0.78 * (0.75 + 0.25 * thickness)));
 
   const roughness = Math.max(0.08, Math.min(0.76, 0.14 + frost * 0.56 - weather.groundWetness * 0.06));
-  const clearCoatIntensity = clamp01((1 - frost * 0.72) * 0.85 * freeze);
+  const clearCoatIntensity = clamp01((1 - frost * 0.72) * 0.85 * freeze * Math.min(1.3, thickness));
 
   return {
     freezeProgress: freeze,
@@ -55,7 +59,7 @@ export function computeIceVisualParams(
     albedoColor,
     roughness,
     clearCoatIntensity,
-    bumpLevel: 0.32 + freeze * 0.38,
+    bumpLevel: (0.32 + freeze * 0.38) * cracks,
     enabled: freeze > 0.03,
   };
 }
@@ -140,6 +144,8 @@ export class IceSystem {
   private baseVertexZ: Float32Array;
   private freezeThresholds: Float32Array;
   private lastAppliedFreeze = -1;
+  private lastAppliedThickness = 1.0;
+  private waterLevelOffset = 0;
   private latestParams: IceVisualParams | null = null;
 
   constructor(params: {
@@ -224,9 +230,10 @@ export class IceSystem {
   }
 
   public refreshDepthThresholds(sampleHeight: (x: number, z: number) => number): void {
+    const effLevel = this.level.waterLevel + this.waterLevelOffset;
     for (let i = 0; i < this.baseVertexX.length; i++) {
       const groundH = sampleHeight(this.baseVertexX[i], this.baseVertexZ[i]);
-      const depth = Math.max(0, this.level.waterLevel - groundH);
+      const depth = Math.max(0, effLevel - groundH);
       // Shallow shorelines freeze first (threshold ~0.06); deepest mid-channels freeze last (~0.88)
       const jitter =
         (Math.sin(this.baseVertexX[i] * 0.27 + this.baseVertexZ[i] * 0.31) * 0.5 + 0.5) * 0.14;
@@ -235,8 +242,34 @@ export class IceSystem {
     this.lastAppliedFreeze = -1;
   }
 
-  public update(weather: WorldWeatherState, surface: SurfaceSimulationState): IceVisualParams {
-    const params = computeIceVisualParams(weather, surface);
+  public update(
+    weather: WorldWeatherState,
+    surface: SurfaceSimulationState,
+    options?: {
+      waterLevelOffset?: number;
+      iceThicknessScale?: number;
+      iceCrackVisibility?: number;
+      sampleHeight?: (x: number, z: number) => number;
+    }
+  ): IceVisualParams {
+    const waterLevelOffset = options?.waterLevelOffset ?? 0;
+    const iceThicknessScale = options?.iceThicknessScale ?? 1.0;
+    const iceCrackVisibility = options?.iceCrackVisibility ?? 1.0;
+
+    if (Math.abs(waterLevelOffset - this.waterLevelOffset) >= 0.005) {
+      this.waterLevelOffset = waterLevelOffset;
+      this.iceMesh.position.y = this.level.waterLevel + waterLevelOffset + 0.035;
+      if (options?.sampleHeight) {
+        this.refreshDepthThresholds(options.sampleHeight);
+      }
+    }
+
+    const params = computeIceVisualParams(
+      weather,
+      surface,
+      iceThicknessScale,
+      iceCrackVisibility
+    );
     this.latestParams = params;
 
     if (!params.enabled) {
@@ -252,6 +285,7 @@ export class IceSystem {
     );
     this.iceMat.roughness = params.roughness;
     this.crackBumpTex.level = params.bumpLevel;
+    this.iceMat.alpha = Math.max(0.35, Math.min(0.98, 0.78 + 0.16 * iceThicknessScale));
 
     if (!this.isSoftwareRenderer) {
       this.iceMat.clearCoat.intensity = params.clearCoatIntensity;
@@ -259,15 +293,17 @@ export class IceSystem {
 
     if (
       this.lastAppliedFreeze < 0 ||
-      Math.abs(params.freezeProgress - this.lastAppliedFreeze) >= 0.025
+      Math.abs(params.freezeProgress - this.lastAppliedFreeze) >= 0.025 ||
+      Math.abs(iceThicknessScale - this.lastAppliedThickness) >= 0.05
     ) {
       this.lastAppliedFreeze = params.freezeProgress;
+      this.lastAppliedThickness = iceThicknessScale;
       const colors = this.iceMesh.getVerticesData(VertexBuffer.ColorKind);
       if (colors) {
         const fp = params.freezeProgress;
         for (let i = 0; i < this.freezeThresholds.length; i++) {
           const thresh = this.freezeThresholds[i];
-          const localAlpha = clamp01((fp - thresh * 0.65) / 0.32);
+          const localAlpha = clamp01(((fp - thresh * 0.65) / 0.32) * (0.65 + 0.35 * iceThicknessScale));
           const frostBoost = 0.84 + params.frostLevel * 0.16;
           colors[i * 4] = frostBoost;
           colors[i * 4 + 1] = frostBoost;

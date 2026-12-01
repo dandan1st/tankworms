@@ -775,6 +775,10 @@ export class BattlefieldController {
     if (this.terrainMesh) list.push(this.terrainMesh);
     const skyMesh = this.worldController?.getSkyMesh();
     if (skyMesh) list.push(skyMesh);
+    const cloudMeshes = this.worldController?.getSkyManager()?.getCloudMeshes() ?? [];
+    for (const m of cloudMeshes) {
+      if (m.isEnabled()) list.push(m);
+    }
     this.tankRigs.forEach((rig) => {
       rig.root.getChildMeshes().forEach((m) => list.push(m as Mesh));
     });

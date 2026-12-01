@@ -9,6 +9,7 @@ import {
   Texture,
 } from '@babylonjs/core';
 import type { SunProfile, TimeOfDayPreset } from '../atmosphere/SunSystem';
+import type { CloudsFogStudioConfig } from '../world/StudioConfig';
 import type { WorldConfig } from '../world/WorldConfig';
 import type { RgbTuple, WorldWeatherState } from '../world/WorldState';
 import type { WindSample } from './WindSystem';
@@ -36,20 +37,28 @@ function lerp3(a: RgbTuple, b: RgbTuple, t: number): RgbTuple {
 export function computeAtmosphericFogParams(
   weather: WorldWeatherState,
   sunProfile: SunProfile | null,
-  timeOfDay: TimeOfDayPreset
+  timeOfDay: TimeOfDayPreset,
+  cloudsFog?: Partial<CloudsFogStudioConfig>
 ): AtmosphericFogParams {
-  let fogColor: RgbTuple = [...weather.fogColor];
-  if (timeOfDay === 'sunrise' || timeOfDay === 'sunset') {
-    const warmTarget: RgbTuple = timeOfDay === 'sunset' ? [0.88, 0.56, 0.36] : [0.88, 0.66, 0.45];
-    fogColor = lerp3(fogColor, warmTarget, 0.28);
-  } else if (sunProfile && sunProfile.warmthFactor > 0.4 && weather.precipitationType !== 'sand') {
-    fogColor = lerp3(fogColor, weather.skyHorizonColor, 0.25);
+  let fogColor: RgbTuple = cloudsFog?.fogColorOverride
+    ? [...cloudsFog.fogColorOverride]
+    : [...weather.fogColor];
+  if (!cloudsFog?.fogColorOverride) {
+    if (timeOfDay === 'sunrise' || timeOfDay === 'sunset') {
+      const warmTarget: RgbTuple = timeOfDay === 'sunset' ? [0.88, 0.56, 0.36] : [0.88, 0.66, 0.45];
+      fogColor = lerp3(fogColor, warmTarget, 0.28);
+    } else if (sunProfile && sunProfile.warmthFactor > 0.4 && weather.precipitationType !== 'sand') {
+      fogColor = lerp3(fogColor, weather.skyHorizonColor, 0.25);
+    }
   }
 
   // Humidity & precipitation softly thicken atmospheric distance haze
   const humidityBoost = Math.max(0, weather.humidity - 0.5) * 0.0014;
   const precipBoost = weather.precipitationIntensity * 0.0018;
-  const fogDensity = clamp(weather.fogDensity + humidityBoost + precipBoost, 0.0014, 0.011);
+  const fogDensity =
+    cloudsFog?.fogDensityOverride !== undefined && cloudsFog.fogDensityOverride !== null
+      ? clamp(cloudsFog.fogDensityOverride, 0.0002, 0.04)
+      : clamp(weather.fogDensity + humidityBoost + precipBoost, 0.0014, 0.011);
 
   // Ground-level mist intensity: active in humid/rainy/snowy weather or warm sandstorm dust
   const isSand = weather.precipitationType === 'sand';
@@ -58,12 +67,14 @@ export function computeAtmosphericFogParams(
     : clamp(
         (weather.humidity - 0.55) * 0.9 +
           weather.precipitationIntensity * 0.45 +
-          (weather.fogDensity - 0.0025) * 70,
+          (fogDensity - 0.0025) * 70,
         0,
         1
       );
 
-  const mistAlpha = clamp(mistFactor * (isSand ? 0.16 : 0.12), 0, 0.18);
+  const mistScale = cloudsFog?.mistDensityScale ?? 1.0;
+  const baseMist = Math.max(mistFactor, mistScale > 1.05 ? (mistScale - 1) * 0.45 : 0);
+  const mistAlpha = clamp(baseMist * (isSand ? 0.16 : 0.12) * mistScale, 0, 0.42);
   const mistColor: RgbTuple = isSand
     ? [0.82, 0.67, 0.44]
     : weather.snowCoverage > 0.5
@@ -216,9 +227,10 @@ export class FogSystem {
     wind: WindSample,
     sunProfile: SunProfile | null,
     timeOfDay: TimeOfDayPreset,
-    dt: number
+    dt: number,
+    cloudsFog?: Partial<CloudsFogStudioConfig>
   ): void {
-    const params = computeAtmosphericFogParams(weather, sunProfile, timeOfDay);
+    const params = computeAtmosphericFogParams(weather, sunProfile, timeOfDay, cloudsFog);
 
     this.scene.fogMode = Scene.FOGMODE_EXP2;
     this.fogColorScratch.set(params.fogColor[0], params.fogColor[1], params.fogColor[2]);
@@ -236,6 +248,7 @@ export class FogSystem {
       params.mistColor[2]
     );
 
+    const heightOffset = cloudsFog?.mistHeightOffset ?? 0;
     const driftX = (wind.x * 0.65 + wind.dirX * 1.4) * params.mistSpeedScale;
     const driftZ = (wind.z * 0.65 + wind.dirZ * 1.4) * params.mistSpeedScale;
 
@@ -257,7 +270,7 @@ export class FogSystem {
       const bob = Math.sin(wind.elapsedSeconds * 0.65 + p.phase) * 0.35;
       p.mesh.position.set(
         p.x,
-        Math.max(this.waterLevel + 0.5, groundY + p.baseYOffset + bob),
+        Math.max(this.waterLevel + 0.5 + heightOffset, groundY + p.baseYOffset + heightOffset + bob),
         p.z
       );
     }

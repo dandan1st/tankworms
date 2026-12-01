@@ -174,6 +174,8 @@ export class GroundEffects {
   private level: LevelConfig;
   private isSoftwareRenderer: boolean;
   private lastPuddleLevel = -1;
+  private lastPuddleDist = 1.0;
+  private lastPuddleDepth = 1.0;
 
   private readonly scaleScratch = new Vector3();
   private readonly posScratch = new Vector3();
@@ -301,8 +303,17 @@ export class GroundEffects {
     weather: WorldWeatherState;
     surface: SurfaceSimulationState;
     reflectionScale: number;
+    puddleDistribution?: number;
+    puddleDepthScale?: number;
   }): void {
-    const { terrainMat, weather, surface, reflectionScale } = params;
+    const {
+      terrainMat,
+      weather,
+      surface,
+      reflectionScale,
+      puddleDistribution = 1.0,
+      puddleDepthScale = 1.0,
+    } = params;
     const wet = clamp01(surface.groundWetness);
     const dry = clamp01(surface.soilDryness);
     const freeze = clamp01(surface.iceFreezeProgress);
@@ -318,10 +329,12 @@ export class GroundEffects {
     }
 
     // Effective puddle visibility (freezes over / shrinks when icy or dry)
-    const effectivePuddle = clamp01(surface.puddleLevel * (1 - freeze * 0.65));
+    const distScale = Math.max(0, Math.min(2.5, puddleDistribution));
+    const depthScale = Math.max(0.1, Math.min(2.5, puddleDepthScale));
+    const effectivePuddle = clamp01(surface.puddleLevel * (1 - freeze * 0.65) * Math.min(1.5, distScale));
     if (this.puddles.length === 0) return;
 
-    if (effectivePuddle <= 0.06) {
+    if (effectivePuddle <= 0.04 || distScale <= 0.02) {
       this.puddleMesh.setEnabled(false);
       this.lastPuddleLevel = 0;
       return;
@@ -329,10 +342,12 @@ export class GroundEffects {
 
     this.puddleMesh.setEnabled(true);
     this.puddleMat.roughness = Math.max(0.04, 0.06 + weather.windSpeed * 0.008 + freeze * 0.22);
+    this.puddleMat.alpha = Math.max(0.25, Math.min(0.96, 0.56 + 0.18 * depthScale));
     if (freeze > 0.35) {
       this.puddleMat.albedoColor.set(0.56, 0.7, 0.82);
     } else {
-      this.puddleMat.albedoColor.set(0.08, 0.11, 0.13);
+      const dark = Math.max(0.03, 0.09 - (depthScale - 1) * 0.025);
+      this.puddleMat.albedoColor.set(dark, dark + 0.03, dark + 0.05);
     }
 
     if (this.puddleMat.reflectionTexture && 'level' in this.puddleMat.reflectionTexture) {
@@ -342,24 +357,33 @@ export class GroundEffects {
 
     if (
       this.lastPuddleLevel < 0 ||
-      Math.abs(effectivePuddle - this.lastPuddleLevel) >= 0.025
+      Math.abs(effectivePuddle - this.lastPuddleLevel) >= 0.025 ||
+      Math.abs(distScale - this.lastPuddleDist) >= 0.05 ||
+      Math.abs(depthScale - this.lastPuddleDepth) >= 0.05
     ) {
       this.lastPuddleLevel = effectivePuddle;
-      this.writePuddleMatrices(effectivePuddle);
+      this.lastPuddleDist = distScale;
+      this.lastPuddleDepth = depthScale;
+      this.writePuddleMatrices(effectivePuddle, distScale, depthScale);
       this.puddleMesh.thinInstanceBufferUpdated('matrix');
     }
   }
 
-  private writePuddleMatrices(puddleLevel: number): void {
+  private writePuddleMatrices(
+    puddleLevel: number,
+    distScale = 1.0,
+    depthScale = 1.0
+  ): void {
     Quaternion.RotationYawPitchRollToRef(0, Math.PI / 2, 0, this.rotScratch);
+    const activeCountLimit = Math.round(this.puddles.length * Math.min(1, distScale));
     for (let i = 0; i < this.puddles.length; i++) {
       const p = this.puddles[i];
-      if (!p.active || puddleLevel <= p.threshold) {
+      if (!p.active || i >= activeCountLimit || puddleLevel <= p.threshold) {
         this.scaleScratch.set(0, 0, 0);
         this.posScratch.set(p.x, p.y - 4, p.z);
       } else {
         const grow = clamp01((puddleLevel - p.threshold) / (1 - p.threshold * 0.65));
-        const r = p.maxRadius * (0.35 + grow * 0.65);
+        const r = p.maxRadius * (0.35 + grow * 0.65) * (0.75 + 0.25 * depthScale);
         this.scaleScratch.set(r, r * 0.82, 1);
         this.posScratch.set(p.x, p.y, p.z);
       }

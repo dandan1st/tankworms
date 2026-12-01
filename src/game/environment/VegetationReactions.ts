@@ -1,11 +1,13 @@
 import type { NatureManager } from '../nature/NatureManager';
 import type { WindSample } from '../weather/WindSystem';
+import type { NatureStudioConfig } from '../world/StudioConfig';
 import type { BiomeKind, WorldWeatherState } from '../world/WorldState';
 import type { SeasonalVisualProfile } from './SeasonalChanges';
 import type { SurfaceSimulationState, WeatherReactionSettings } from './SurfaceStateManager';
 
 export interface VegetationReactionState {
   windBendScale: number;
+  foliageFlutterScale: number;
   foliageWetness: number;
   branchSnowLoad: number;
   foliageScaleFactor: number;
@@ -24,15 +26,24 @@ export function computeVegetationReactionState(
   weather: WorldWeatherState,
   surface: SurfaceSimulationState,
   seasonal: SeasonalVisualProfile,
-  settings: WeatherReactionSettings
+  settings: WeatherReactionSettings,
+  natureStudio?: Pick<NatureStudioConfig, 'foliageFlutterScale' | 'grassHeightScale' | 'vegetationSnowOverride'>
 ): VegetationReactionState {
   const windNorm = clamp01(weather.windSpeed / 14);
+  const branchSnow =
+    typeof natureStudio?.vegetationSnowOverride === 'number'
+      ? clamp01(natureStudio.vegetationSnowOverride)
+      : clamp01(surface.branchSnowLoad);
+  const grassMul = natureStudio ? natureStudio.grassHeightScale : 1.0;
+  const flutterMul = natureStudio ? natureStudio.foliageFlutterScale : 1.0;
+
   return {
-    windBendScale: Math.max(0, Math.min(2.2, settings.windResponseScale * (0.75 + windNorm * 0.55))),
+    windBendScale: Math.max(0, Math.min(2.5, settings.windResponseScale * (0.75 + windNorm * 0.55))),
+    foliageFlutterScale: Math.max(0, Math.min(3.0, flutterMul)),
     foliageWetness: clamp01(surface.foliageWetness),
-    branchSnowLoad: clamp01(surface.branchSnowLoad),
+    branchSnowLoad: branchSnow,
     foliageScaleFactor: seasonal.foliageScaleFactor,
-    grassScaleFactor: seasonal.grassScaleFactor,
+    grassScaleFactor: seasonal.grassScaleFactor * grassMul,
     autumnProgress: clamp01(surface.autumnProgress),
     winterDormancy: clamp01(surface.winterDormancy),
     springRegrowth: clamp01(surface.springRegrowth),
@@ -59,6 +70,7 @@ export class VegetationReactions {
     focusX: number;
     focusZ: number;
     dt: number;
+    natureStudio?: NatureStudioConfig;
   }): VegetationReactionState {
     const {
       biome,
@@ -71,9 +83,16 @@ export class VegetationReactions {
       focusX,
       focusZ,
       dt,
+      natureStudio,
     } = params;
 
-    const reaction = computeVegetationReactionState(weather, surface, seasonal, settings);
+    const reaction = computeVegetationReactionState(
+      weather,
+      surface,
+      seasonal,
+      settings,
+      natureStudio
+    );
     this.latestState = reaction;
 
     if (natureManager) {
@@ -84,10 +103,17 @@ export class VegetationReactions {
         z: wind.z * reaction.windBendScale,
         speed: wind.speed * reaction.windBendScale,
       };
-      natureManager.update(bentWind, focusX, focusZ, dt, reaction.grassScaleFactor);
+      natureManager.update(
+        bentWind,
+        focusX,
+        focusZ,
+        dt,
+        reaction.grassScaleFactor,
+        reaction.foliageFlutterScale
+      );
 
       // Quantize material refresh to avoid unnecessary GPU buffer re-uploads
-      const key = `${biome}|${weather.preset}|${Math.round(reaction.foliageWetness * 16)}|${Math.round(reaction.branchSnowLoad * 16)}|${Math.round(reaction.autumnProgress * 12)}|${Math.round(reaction.soilDryness * 12)}|${Math.round(reaction.springRegrowth * 12)}`;
+      const key = `${biome}|${weather.preset}|${Math.round(reaction.foliageWetness * 16)}|${Math.round(reaction.branchSnowLoad * 24)}|${Math.round(reaction.autumnProgress * 12)}|${Math.round(reaction.soilDryness * 12)}|${Math.round(reaction.springRegrowth * 12)}`;
       if (key !== this.lastAppliedHash) {
         this.lastAppliedHash = key;
         natureManager.applyWeather(weather, reaction);

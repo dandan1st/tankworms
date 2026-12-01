@@ -123,6 +123,7 @@ export class WorldController {
     this.fogSystem?.applyQualityConfig(this.config);
     this.weatherParticles?.applyQualityConfig(this.config);
     this.envInteraction?.applyQualityConfig(this.config);
+    this.natureManager?.applyQualityConfig(this.config);
     this.events.emit('config:changed', { config: this.getConfig() });
   }
 
@@ -315,24 +316,15 @@ export class WorldController {
       this.weatherParticles = new WeatherParticles(bindings.scene, this.config);
     }
 
-    if (level) {
-      if (!this.envInteraction) {
-        this.envInteraction = new WeatherEnvironmentInteraction({
-          scene: bindings.scene,
-          level,
-          config: this.config,
-          initialWeather: this.weatherManager.getCurrentWeather(),
-          sampleHeight: sampleH,
-          sampleNormalY: sampleNY,
-        });
-      } else {
-        this.envInteraction.rebuildForLevel({
-          level,
-          initialWeather: this.weatherManager.getCurrentWeather(),
-          sampleHeight: sampleH,
-          sampleNormalY: sampleNY,
-        });
-      }
+    if (level && !this.envInteraction) {
+      this.envInteraction = new WeatherEnvironmentInteraction({
+        scene: bindings.scene,
+        level,
+        config: this.config,
+        initialWeather: this.weatherManager.getCurrentWeather(),
+        sampleHeight: sampleH,
+        sampleNormalY: sampleNY,
+      });
     }
 
     this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.001, true);
@@ -373,6 +365,7 @@ export class WorldController {
   }
 
   public syncLevel(level: LevelConfig, gameplayWeather?: WeatherState): void {
+    const isSameLevel = this.currentLevel?.id === level.id && this.envInteraction !== null;
     this.currentLevel = level;
     this.weatherManager.syncLevelImmediate(level, gameplayWeather);
     this.windSystem.reset();
@@ -398,9 +391,18 @@ export class WorldController {
         this.sceneBindings.baseHemiIntensity
       );
       this.fogSystem?.setLevelBounds(level.width, level.depth, level.waterLevel, sampleH);
-      if (this.envInteraction) {
+      if (!isSameLevel && this.envInteraction) {
         this.envInteraction.rebuildForLevel({
           level,
+          initialWeather: weather,
+          sampleHeight: sampleH,
+          sampleNormalY: sampleNY,
+        });
+      } else if (!this.envInteraction && level) {
+        this.envInteraction = new WeatherEnvironmentInteraction({
+          scene: this.sceneBindings.scene,
+          level,
+          config: this.config,
           initialWeather: weather,
           sampleHeight: sampleH,
           sampleNormalY: sampleNY,

@@ -11,6 +11,11 @@ import {
   Vector2,
   Vector3,
 } from '@babylonjs/core';
+import type {
+  AtmosphereStudioConfig,
+  CloudsFogStudioConfig,
+  LightingStudioConfig,
+} from '../world/StudioConfig';
 import type { WorldConfig } from '../world/WorldConfig';
 import type { BiomeKind, RgbTuple, WorldWeatherState } from '../world/WorldState';
 import { AtmosphericLighting } from './AtmosphericLighting';
@@ -47,6 +52,7 @@ function ensureSkyShaders(): void {
     uniform float uSunVisibility;
     uniform float uWarmth;
     uniform float uHaze;
+    uniform float uScattering;
     uniform float uLightningFlash;
     uniform float uInlineCloudWeight;
     uniform float uCloudCoverage;
@@ -88,11 +94,11 @@ function ensureSkyShaders(): void {
       // Directional Rayleigh/Mie horizon scattering toward the sun azimuth
       vec3 sunDir = normalize(uSunSkyDir);
       float sunDot = max(0.0, dot(dir, sunDir));
-      float horizonScatterBand = exp(-abs(y) * 5.2) * pow(sunDot, 2.2) * (0.28 + uWarmth * 0.42);
+      float horizonScatterBand = exp(-abs(y) * 5.2) * pow(sunDot, 2.2) * (0.28 + uWarmth * 0.42) * uScattering;
       skyColor += uHaloColor * horizonScatterBand * (0.45 + 0.55 * uSunVisibility);
 
       // Solar halo + crisp sun disc (attenuated naturally by overcast/storm clouds)
-      float mieHalo = pow(sunDot, 16.0) * 0.34 * uSunVisibility;
+      float mieHalo = pow(sunDot, 16.0) * 0.34 * uSunVisibility * uScattering;
       float solarCorona = pow(sunDot, 140.0) * 0.65 * uSunVisibility;
       float sunDisc = smoothstep(0.9986, 0.9996, sunDot) * 1.45 * uSunVisibility;
 
@@ -217,47 +223,50 @@ export class SkyManager {
       { vertex: 'proceduralAtmosphere', fragment: 'proceduralAtmosphere' },
       {
         attributes: ['position'],
-        uniforms: [
-          'worldViewProjection',
-          'uTopColor',
-          'uHorizonColor',
-          'uGroundColor',
-          'uSunSkyDir',
-          'uSunColor',
-          'uHaloColor',
-          'uSunVisibility',
-          'uWarmth',
-          'uHaze',
-          'uLightningFlash',
-          'uInlineCloudWeight',
-          'uCloudCoverage',
-          'uCloudDensity',
-          'uCloudScroll',
-          'uCloudBright',
-          'uCloudShadow',
-        ],
-        needAlphaBlending: false,
-      }
-    );
-    this.skyMat.backFaceCulling = false;
-    this.skyMat.disableDepthWrite = true;
-    this.skyDome.material = this.skyMat;
+          uniforms: [
+            'worldViewProjection',
+            'uTopColor',
+            'uHorizonColor',
+            'uGroundColor',
+            'uSunSkyDir',
+            'uSunColor',
+            'uHaloColor',
+            'uSunVisibility',
+            'uWarmth',
+            'uHaze',
+            'uScattering',
+            'uLightningFlash',
+            'uInlineCloudWeight',
+            'uCloudCoverage',
+            'uCloudDensity',
+            'uCloudScroll',
+            'uCloudBright',
+            'uCloudShadow',
+          ],
+          needAlphaBlending: false,
+        }
+      );
+      this.skyMat.backFaceCulling = false;
+      this.skyMat.disableDepthWrite = true;
+      this.skyMat.setFloat('uScattering', 1.0);
+      this.skyDome.material = this.skyMat;
 
-    this.sunSystem = new SunSystem();
-    this.sunSystem.attach(
-      bindings.sunLight,
-      bindings.baseSunDirection,
-      bindings.baseSunIntensity
-    );
+      this.sunSystem = new SunSystem();
+      this.sunSystem.attach(
+        bindings.sunLight,
+        bindings.baseSunDirection,
+        bindings.baseSunIntensity
+      );
 
-    this.atmosphericLighting = new AtmosphericLighting();
-    this.atmosphericLighting.attach({
-      sunLight: bindings.sunLight,
-      hemiLight: bindings.hemiLight,
-      defaultPipeline: bindings.defaultPipeline,
-      baseSunIntensity: bindings.baseSunIntensity,
-      baseHemiIntensity: bindings.baseHemiIntensity,
-    });
+      this.atmosphericLighting = new AtmosphericLighting();
+      this.atmosphericLighting.attach({
+        scene: bindings.scene,
+        sunLight: bindings.sunLight,
+        hemiLight: bindings.hemiLight,
+        defaultPipeline: bindings.defaultPipeline,
+        baseSunIntensity: bindings.baseSunIntensity,
+        baseHemiIntensity: bindings.baseHemiIntensity,
+      });
 
     this.cloudSystem = new CloudSystem(
       bindings.scene,
@@ -298,6 +307,10 @@ export class SkyManager {
     return this.skyDome;
   }
 
+  public getCloudMeshes(): Mesh[] {
+    return this.cloudSystem.getCloudMeshes();
+  }
+
   public getLatestSunProfile(): SunProfile | null {
     return this.latestSunProfile;
   }
@@ -307,18 +320,51 @@ export class SkyManager {
     windX: number,
     windZ: number,
     dt: number,
-    lightningFlash = 0
+    lightningFlash = 0,
+    studio?: {
+      atmosphere?: Partial<AtmosphereStudioConfig>;
+      lighting?: Partial<LightingStudioConfig>;
+      cloudsAndFog?: Partial<CloudsFogStudioConfig>;
+      baseBloomEnabled?: boolean;
+    }
   ): SunProfile {
     const tod = this.sunSystem.getTimeOfDay();
-    const sunProfile = this.sunSystem.update(weather, lightningFlash);
+    const cf = studio?.cloudsAndFog;
+    const skyWeather: WorldWeatherState = cf
+      ? {
+          ...weather,
+          cloudCoverage:
+            cf.cloudCoverageOverride !== undefined && cf.cloudCoverageOverride !== null
+              ? cf.cloudCoverageOverride
+              : weather.cloudCoverage,
+          cloudDensity:
+            cf.cloudDensityOverride !== undefined && cf.cloudDensityOverride !== null
+              ? cf.cloudDensityOverride
+              : weather.cloudDensity,
+          fogColor: cf.fogColorOverride ? [...cf.fogColorOverride] : weather.fogColor,
+        }
+      : weather;
+
+    const sunProfile = this.sunSystem.update(skyWeather, lightningFlash, dt, studio?.atmosphere);
     this.latestSunProfile = sunProfile;
 
-    this.atmosphericLighting.apply(weather, sunProfile, tod, this.biome, lightningFlash);
+    this.atmosphericLighting.apply(
+      skyWeather,
+      sunProfile,
+      tod,
+      this.biome,
+      lightningFlash,
+      studio?.atmosphere,
+      studio?.lighting,
+      studio?.baseBloomEnabled
+    );
 
-    const palette = computeSkyPalette(weather, tod);
+    const palette = computeSkyPalette(skyWeather, tod);
+    const scattering = studio?.atmosphere?.atmosphericScattering ?? 1.0;
     const haze = Math.min(
       1,
-      weather.humidity * 0.5 + weather.fogDensity * 55 + weather.precipitationIntensity * 0.35
+      (skyWeather.humidity * 0.5 + skyWeather.fogDensity * 55 + skyWeather.precipitationIntensity * 0.35) *
+        Math.min(1.5, 0.4 + scattering * 0.6)
     );
 
     this.skyMat.setColor3('uTopColor', new Color3(palette.top[0], palette.top[1], palette.top[2]));
@@ -349,21 +395,31 @@ export class SkyManager {
     this.skyMat.setFloat('uSunVisibility', sunProfile.sunVisibility);
     this.skyMat.setFloat('uWarmth', sunProfile.warmthFactor);
     this.skyMat.setFloat('uHaze', haze);
+    this.skyMat.setFloat('uScattering', scattering);
     this.skyMat.setFloat('uLightningFlash', Math.max(0, Math.min(1, lightningFlash)));
 
     const useInlineClouds = this.config.qualityTier === 'low';
     this.skyMat.setFloat('uInlineCloudWeight', useInlineClouds ? 1.0 : 0.0);
     if (useInlineClouds) {
       const cp = computeCloudVisualParams(
-        weather,
+        skyWeather,
         sunProfile,
         'medium',
         this.config.cloudDriftScale,
-        lightningFlash
+        lightningFlash,
+        cf
       );
-      const windMag = Math.hypot(windX, windZ);
-      const dirX = windMag > 0.05 ? windX / windMag : weather.windDirection.x;
-      const dirZ = windMag > 0.05 ? windZ / windMag : weather.windDirection.z;
+      let dirX: number;
+      let dirZ: number;
+      if (cf?.cloudDirectionDegOverride !== undefined && cf.cloudDirectionDegOverride !== null) {
+        const rad = (cf.cloudDirectionDegOverride * Math.PI) / 180;
+        dirX = Math.cos(rad);
+        dirZ = Math.sin(rad);
+      } else {
+        const windMag = Math.hypot(windX, windZ);
+        dirX = windMag > 0.05 ? windX / windMag : skyWeather.windDirection.x;
+        dirZ = windMag > 0.05 ? windZ / windMag : skyWeather.windDirection.z;
+      }
       this.inlineScrollVec.x = (this.inlineScrollVec.x + dirX * cp.baseSpeed * 2.2 * dt) % 20;
       this.inlineScrollVec.y = (this.inlineScrollVec.y + dirZ * cp.baseSpeed * 2.2 * dt) % 20;
       this.skyMat.setFloat('uCloudCoverage', cp.coverage);
@@ -379,7 +435,7 @@ export class SkyManager {
       );
     }
 
-    this.cloudSystem.update(weather, sunProfile, windX, windZ, dt, lightningFlash);
+    this.cloudSystem.update(skyWeather, sunProfile, windX, windZ, dt, lightningFlash, cf);
 
     return sunProfile;
   }

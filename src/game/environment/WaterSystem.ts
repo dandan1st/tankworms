@@ -58,7 +58,8 @@ export function computeWaterVisualParams(
   biome: BiomeKind,
   weather: WorldWeatherState,
   surface: SurfaceSimulationState,
-  settings: WeatherReactionSettings
+  settings: WeatherReactionSettings,
+  waveIntensityScale = 1.0
 ): WaterVisualParams {
   const windNorm = clamp01(weather.windSpeed / 16);
   const rain =
@@ -136,15 +137,16 @@ export function computeWaterVisualParams(
     deepColor[2] * emissiveScale,
   ];
 
+  const waveScale = Math.max(0, Math.min(3.0, waveIntensityScale));
   return {
     shallowColor,
     deepColor,
     emissiveColor,
     roughness,
     alpha,
-    bumpLevel: (0.4 + windNorm * 0.45 + rain * 0.35) * (1 - freeze * 0.78),
+    bumpLevel: (0.4 + windNorm * 0.45 + rain * 0.35) * (1 - freeze * 0.78) * (0.4 + 0.6 * waveScale),
     reflectionLevel,
-    waveAmplitude: (0.045 + windNorm * 0.13) * (1 - freeze * 0.9),
+    waveAmplitude: (0.045 + windNorm * 0.13) * (1 - freeze * 0.9) * waveScale,
     waveSpeed: 1.0 + windNorm * 1.4,
     rainRippleRate: rain * (1 - freeze * 0.85),
   };
@@ -196,6 +198,7 @@ export class WaterSystem {
   private rippleSpawnAccum = 0;
   private latestParams: WaterVisualParams | null = null;
   private onImpactSpawned = 0;
+  private waterLevelOffset = 0;
 
   private readonly scaleScratch = new Vector3();
   private readonly posScratch = new Vector3();
@@ -314,13 +317,31 @@ export class WaterSystem {
     this.waterMat.clearCoat.isEnabled = !this.isSoftwareRenderer;
   }
 
+  public setWaterLevelOffset(
+    offset: number,
+    sampleHeight?: (x: number, z: number) => number
+  ): void {
+    const clamped = Math.max(-3.5, Math.min(3.5, offset));
+    if (Math.abs(clamped - this.waterLevelOffset) < 0.005) return;
+    this.waterLevelOffset = clamped;
+    this.waterMesh.position.y = this.level.waterLevel + clamped;
+    if (sampleHeight) {
+      this.refreshDepthMap(sampleHeight);
+    }
+  }
+
+  public getEffectiveWaterLevel(): number {
+    return this.level.waterLevel + this.waterLevelOffset;
+  }
+
   public refreshDepthMap(sampleHeight: (x: number, z: number) => number): void {
     const colors = this.waterMesh.getVerticesData(VertexBuffer.ColorKind);
     if (!colors) return;
+    const effLevel = this.getEffectiveWaterLevel();
 
     for (let i = 0; i < this.baseVertexX.length; i++) {
       const groundH = sampleHeight(this.baseVertexX[i], this.baseVertexZ[i]);
-      const depth = Math.max(0, this.level.waterLevel - groundH);
+      const depth = Math.max(0, effLevel - groundH);
       this.vertexDepths[i] = depth;
       // Depth gradient: 0 = shoreline foam/shallow, 1 = deep channel
       const depthFactor = Math.min(1, depth / 2.6);
@@ -358,9 +379,29 @@ export class WaterSystem {
     settings: WeatherReactionSettings;
     sampleHeight: (x: number, z: number) => number;
     dt: number;
+    waterLevelOffset?: number;
+    waveIntensityScale?: number;
+    rainSplashScale?: number;
   }): WaterVisualParams {
-    const { weather, surface, wind, settings, sampleHeight, dt } = params;
-    const vis = computeWaterVisualParams(this.level.biome, weather, surface, settings);
+    const {
+      weather,
+      surface,
+      wind,
+      settings,
+      sampleHeight,
+      dt,
+      waterLevelOffset = 0,
+      waveIntensityScale = 1.0,
+      rainSplashScale = 1.0,
+    } = params;
+    this.setWaterLevelOffset(waterLevelOffset, sampleHeight);
+    const vis = computeWaterVisualParams(
+      this.level.biome,
+      weather,
+      surface,
+      settings,
+      waveIntensityScale
+    );
     this.latestParams = vis;
 
     this.waveTime += dt * vis.waveSpeed;
@@ -408,15 +449,17 @@ export class WaterSystem {
     }
 
     // Rain-driven impact ripples over submerged water areas
-    if (vis.rainRippleRate > 0.05) {
-      this.rippleSpawnAccum += dt * (8 + vis.rainRippleRate * 24);
+    const effLevel = this.getEffectiveWaterLevel();
+    const effectiveRippleRate = vis.rainRippleRate * Math.max(0, Math.min(3, rainSplashScale));
+    if (effectiveRippleRate > 0.05) {
+      this.rippleSpawnAccum += dt * (8 + effectiveRippleRate * 24);
       let attempts = 0;
       while (this.rippleSpawnAccum >= 1 && attempts < 5) {
         this.rippleSpawnAccum -= 1;
         attempts++;
         const rx = (Math.random() - 0.5) * this.level.width * 0.92;
         const rz = (Math.random() - 0.5) * this.level.depth * 0.92;
-        if (sampleHeight(rx, rz) < this.level.waterLevel - 0.12) {
+        if (sampleHeight(rx, rz) < effLevel - 0.12) {
           this.spawnRainRipple(rx, rz);
         }
       }
@@ -435,7 +478,7 @@ export class WaterSystem {
       }
     }
 
-    if (anyRippleActive || vis.rainRippleRate > 0.02) {
+    if (anyRippleActive || effectiveRippleRate > 0.02) {
       this.rippleMesh.setEnabled(true);
       this.syncRippleBuffers(false);
     } else if (this.rippleMesh.isEnabled()) {
@@ -463,7 +506,7 @@ export class WaterSystem {
   }
 
   private syncRippleBuffers(initial: boolean): void {
-    const y = this.level.waterLevel + 0.04;
+    const y = this.getEffectiveWaterLevel() + 0.04;
     Quaternion.RotationYawPitchRollToRef(0, Math.PI / 2, 0, this.rotScratch);
 
     for (let i = 0; i < this.ripples.length; i++) {

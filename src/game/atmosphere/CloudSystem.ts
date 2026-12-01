@@ -11,6 +11,7 @@ import {
   Vector2,
   Vector3,
 } from '@babylonjs/core';
+import type { CloudsFogStudioConfig } from '../world/StudioConfig';
 import type { WorldQualityTier } from '../world/WorldConfig';
 import type { RgbTuple, WorldWeatherState } from '../world/WorldState';
 import type { SunProfile } from './SunSystem';
@@ -69,10 +70,19 @@ export function computeCloudVisualParams(
   sunProfile: SunProfile,
   qualityTier: WorldQualityTier,
   cloudDriftScale: number,
-  lightningFlash = 0
+  lightningFlash = 0,
+  cloudsFog?: Partial<CloudsFogStudioConfig>
 ): CloudVisualParams {
-  const coverage = clamp01(weather.cloudCoverage);
-  const density = clamp01(weather.cloudDensity);
+  const coverage = clamp01(
+    cloudsFog?.cloudCoverageOverride !== undefined && cloudsFog.cloudCoverageOverride !== null
+      ? cloudsFog.cloudCoverageOverride
+      : weather.cloudCoverage
+  );
+  const density = clamp01(
+    cloudsFog?.cloudDensityOverride !== undefined && cloudsFog.cloudDensityOverride !== null
+      ? cloudsFog.cloudDensityOverride
+      : weather.cloudDensity
+  );
 
   // Sunlit cloud tops pick up sun/horizon warmth; dense storm clouds shift to cool slate
   const stormFactor = clamp01((density - 0.55) * 1.4 + weather.precipitationIntensity * 0.45);
@@ -90,7 +100,8 @@ export function computeCloudVisualParams(
     clamp01(weather.skyTopColor[2] * 0.58 + 0.34 - stormFactor * 0.14 + lightningFlash * 0.3),
   ];
 
-  const baseSpeed = (0.0028 + weather.windSpeed * 0.0012) * cloudDriftScale;
+  const speedScale = cloudsFog?.cloudSpeedScale ?? 1.0;
+  const baseSpeed = (0.0028 + weather.windSpeed * 0.0012) * cloudDriftScale * speedScale;
   const activeLayerCount = qualityTier === 'low' ? 0 : qualityTier === 'medium' ? 2 : 3;
 
   return {
@@ -342,20 +353,34 @@ export class CloudSystem {
     windX: number,
     windZ: number,
     dt: number,
-    lightningFlash = 0
+    lightningFlash = 0,
+    cloudsFog?: Partial<CloudsFogStudioConfig>
   ): void {
     const params = computeCloudVisualParams(
       weather,
       sunProfile,
       this.qualityTier,
       this.cloudDriftScale,
-      lightningFlash
+      lightningFlash,
+      cloudsFog
     );
 
-    const windMag = Math.hypot(windX, windZ);
-    const dirX = windMag > 0.05 ? windX / windMag : weather.windDirection.x;
-    const dirZ = windMag > 0.05 ? windZ / windMag : weather.windDirection.z;
+    let dirX: number;
+    let dirZ: number;
+    if (
+      cloudsFog?.cloudDirectionDegOverride !== undefined &&
+      cloudsFog.cloudDirectionDegOverride !== null
+    ) {
+      const rad = (cloudsFog.cloudDirectionDegOverride * Math.PI) / 180;
+      dirX = Math.cos(rad);
+      dirZ = Math.sin(rad);
+    } else {
+      const windMag = Math.hypot(windX, windZ);
+      dirX = windMag > 0.05 ? windX / windMag : weather.windDirection.x;
+      dirZ = windMag > 0.05 ? windZ / windMag : weather.windDirection.z;
+    }
 
+    const heightOffset = cloudsFog?.cloudHeightOffset ?? 0;
     const bright = new Color3(params.brightColor[0], params.brightColor[1], params.brightColor[2]);
     const shadow = new Color3(params.shadowColor[0], params.shadowColor[1], params.shadowColor[2]);
     const sunSky = new Vector3(
@@ -367,6 +392,8 @@ export class CloudSystem {
     for (let i = 0; i < this.layers.length; i++) {
       const layer = this.layers[i];
       if (!layer.mesh.isEnabled()) continue;
+
+      layer.mesh.position.y = layer.spec.yOffset + heightOffset;
 
       const step = params.baseSpeed * layer.spec.speedMultiplier * dt;
       layer.scroll.x = (layer.scroll.x + dirX * step) % 10;

@@ -1,4 +1,4 @@
-export type WorldQualityTier = 'low' | 'medium' | 'high';
+export type WorldQualityTier = 'low' | 'medium' | 'high' | 'ultra';
 
 export interface WorldConfig {
   qualityTier: WorldQualityTier;
@@ -14,6 +14,10 @@ export interface WorldConfig {
   natureDensityScale: number;
   grassTuftCount: number;
   enableLightning: boolean;
+  shadowMapSize: number;
+  shadowSoftness: number; // 0 = hard/low, 1 = medium PCF, 2 = soft PCF
+  shadowDistance: number;
+  lodDistanceScale: number;
 }
 
 export function createWorldConfig(
@@ -37,6 +41,10 @@ export function createWorldConfig(
       natureDensityScale: 0.55,
       grassTuftCount: 150,
       enableLightning: true,
+      shadowMapSize: 512,
+      shadowSoftness: 0,
+      shadowDistance: 190,
+      lodDistanceScale: 0.75,
     },
     medium: {
       qualityTier: 'medium',
@@ -51,6 +59,10 @@ export function createWorldConfig(
       natureDensityScale: 0.8,
       grassTuftCount: 320,
       enableLightning: true,
+      shadowMapSize: 1024,
+      shadowSoftness: 1,
+      shadowDistance: 240,
+      lodDistanceScale: 1.0,
     },
     high: {
       qualityTier: 'high',
@@ -65,6 +77,28 @@ export function createWorldConfig(
       natureDensityScale: 1.0,
       grassTuftCount: 520,
       enableLightning: true,
+      shadowMapSize: 2048,
+      shadowSoftness: 1,
+      shadowDistance: 280,
+      lodDistanceScale: 1.2,
+    },
+    ultra: {
+      qualityTier: 'ultra',
+      maxWeatherParticles: 1500,
+      skyUpdateIntervalSeconds: 0.05,
+      terrainColorRefreshThreshold: 0.025,
+      defaultTransitionDurationSeconds: 4.5,
+      cloudDriftScale: 1.0,
+      enableDynamicCloudOpacity: true,
+      cloudLayers: 3,
+      groundMistCount: 48,
+      natureDensityScale: 1.35,
+      grassTuftCount: 820,
+      enableLightning: true,
+      shadowMapSize: 4096,
+      shadowSoftness: 2,
+      shadowDistance: 340,
+      lodDistanceScale: 1.5,
     },
   };
 

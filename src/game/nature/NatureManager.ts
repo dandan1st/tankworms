@@ -7,9 +7,10 @@ import {
 } from '@babylonjs/core';
 import type { VegetationReactionState } from '../environment/VegetationReactions';
 import type { CoverObject, LevelConfig } from '../types';
+import type { WindSample } from '../weather/WindSystem';
+import { TREE_SPECIES_LIST, type NatureStudioConfig } from '../world/StudioConfig';
 import type { WorldConfig, WorldQualityTier } from '../world/WorldConfig';
 import type { BiomeKind, WorldWeatherState } from '../world/WorldState';
-import type { WindSample } from '../weather/WindSystem';
 import { GrassSystem, type GrassPlacement } from './GrassSystem';
 import { NatureMaterials } from './NatureMaterials';
 import { buildDetailedRockMesh, createShrubTemplate } from './ShrubGenerator';
@@ -39,6 +40,14 @@ export interface ScenicPropInstance {
   scaleY: number;
   scaleZ: number;
   tint: number;
+}
+
+export interface NatureInstanceCounts {
+  trees: number;
+  shrubs: number;
+  rocks: number;
+  grass: number;
+  total: number;
 }
 
 function seededRandom(seed: number, index: number): number {
@@ -107,7 +116,33 @@ interface TreeBatch {
   snowMatrices: Float32Array;
 }
 
+function buildNatureStructuralKey(config: WorldConfig, studio?: NatureStudioConfig): string {
+  if (!studio) {
+    return `${config.qualityTier}:${config.natureDensityScale}:${config.grassTuftCount}`;
+  }
+  const sp = studio.speciesDensityScales;
+  return [
+    config.qualityTier,
+    config.natureDensityScale,
+    config.grassTuftCount,
+    studio.treeDensityScale,
+    sp.pine,
+    sp.spruce,
+    sp.fir,
+    sp.broadleaf,
+    sp.dead,
+    sp.log,
+    studio.treeSizeScale,
+    studio.treeSizeVariation,
+    studio.grassDensityScale,
+    studio.grassVariation,
+    studio.shrubDensityScale,
+    studio.rockDensityScale,
+  ].join('|');
+}
+
 export class NatureManager {
+  private scene: Scene;
   private materials: NatureMaterials;
   private treeBatches: TreeBatch[] = [];
   private shrubMeshes: Mesh[] = [];
@@ -116,6 +151,13 @@ export class NatureManager {
   private level: LevelConfig;
   private qualityTier: WorldQualityTier;
   private crownSwayAccum = 0;
+
+  private treeCountTotal = 0;
+  private shrubCountTotal = 0;
+  private stoneCountTotal = 0;
+  private lastStructuralKey = '';
+  private lastWeather: WorldWeatherState;
+  private lastReaction: VegetationReactionState | undefined;
 
   private readonly scaleScratch = new Vector3();
   private readonly posScratch = new Vector3();
@@ -130,16 +172,85 @@ export class NatureManager {
     covers: readonly CoverObject[];
     sampleHeight: (x: number, z: number) => number;
     sampleNormalY: (x: number, z: number) => number;
+    natureStudio?: NatureStudioConfig;
   }) {
-    const { scene, level, config, initialWeather, covers, sampleHeight, sampleNormalY } = params;
+    const {
+      scene,
+      level,
+      config,
+      initialWeather,
+      covers,
+      sampleHeight,
+      sampleNormalY,
+      natureStudio,
+    } = params;
+    this.scene = scene;
     this.level = level;
     this.qualityTier = config.qualityTier;
+    this.lastWeather = initialWeather;
     this.materials = new NatureMaterials(scene, level.biome, initialWeather);
+    this.lastStructuralKey = buildNatureStructuralKey(config, natureStudio);
 
-    this.populateTrees(scene, level, config, covers, sampleHeight, sampleNormalY);
-    this.populateShrubsAndStones(scene, level, config, covers, sampleHeight, sampleNormalY);
-    this.populateGrass(scene, level, config, covers, sampleHeight, sampleNormalY);
+    this.populateAll(config, covers, sampleHeight, sampleNormalY, natureStudio);
     this.applyWeather(initialWeather);
+  }
+
+  private populateAll(
+    config: WorldConfig,
+    covers: readonly CoverObject[],
+    sampleHeight: (x: number, z: number) => number,
+    sampleNormalY: (x: number, z: number) => number,
+    natureStudio?: NatureStudioConfig
+  ): void {
+    this.treeCountTotal = 0;
+    this.shrubCountTotal = 0;
+    this.stoneCountTotal = 0;
+    this.populateTrees(this.scene, this.level, config, covers, sampleHeight, sampleNormalY, natureStudio);
+    this.populateShrubsAndStones(this.scene, this.level, config, covers, sampleHeight, sampleNormalY, natureStudio);
+    this.populateGrass(this.scene, this.level, config, covers, sampleHeight, sampleNormalY, natureStudio);
+  }
+
+  private clearGeometryBatches(): void {
+    for (const batch of this.treeBatches) {
+      batch.template.trunkMesh.dispose();
+      batch.template.crownMesh?.dispose();
+      batch.template.snowMesh?.dispose();
+    }
+    this.treeBatches = [];
+
+    for (const m of this.shrubMeshes) m.dispose();
+    this.shrubMeshes = [];
+
+    for (const m of this.stoneMeshes) m.dispose();
+    this.stoneMeshes = [];
+
+    this.grassSystem?.dispose();
+    this.grassSystem = null;
+  }
+
+  public rebuildIfStructuralChanged(params: {
+    config: WorldConfig;
+    natureStudio: NatureStudioConfig;
+    covers: readonly CoverObject[];
+    sampleHeight: (x: number, z: number) => number;
+    sampleNormalY: (x: number, z: number) => number;
+  }): boolean {
+    const key = buildNatureStructuralKey(params.config, params.natureStudio);
+    if (key === this.lastStructuralKey) {
+      return false;
+    }
+    this.lastStructuralKey = key;
+    this.qualityTier = params.config.qualityTier;
+    this.clearGeometryBatches();
+    this.populateAll(
+      params.config,
+      params.covers,
+      params.sampleHeight,
+      params.sampleNormalY,
+      params.natureStudio
+    );
+    this.applyWeather(this.lastWeather, this.lastReaction);
+    return true;
   }
 
   private populateTrees(
@@ -148,42 +259,84 @@ export class NatureManager {
     config: WorldConfig,
     covers: readonly CoverObject[],
     sampleHeight: (x: number, z: number) => number,
-    sampleNormalY: (x: number, z: number) => number
+    sampleNormalY: (x: number, z: number) => number,
+    natureStudio?: NatureStudioConfig
   ): void {
     const baseTreeCount =
       level.biome === 'sand' ? 14 : level.biome === 'snow' ? 34 : 44;
-    const targetCount = Math.round(baseTreeCount * config.natureDensityScale);
+    const densityMult = config.natureDensityScale * (natureStudio?.treeDensityScale ?? 1.0);
+    const sizeScale = natureStudio?.treeSizeScale ?? 1.0;
+    const sizeVariation = natureStudio?.treeSizeVariation ?? 0.56;
+
+    // Distribute natural biome species quotas + fallen logs + explicit boosted non-biome species
+    const biomeTargets = new Map<ProceduralTreeSpecies, number>();
+    for (const sp of TREE_SPECIES_LIST) {
+      biomeTargets.set(sp, 0);
+    }
+
+    const totalBase = Math.max(0, Math.round(baseTreeCount * densityMult));
+    for (let i = 0; i < totalBase; i++) {
+      const sp = getBiomeTreeSpecies(level.biome, i);
+      biomeTargets.set(sp, (biomeTargets.get(sp) ?? 0) + 1);
+    }
+    // Natural scattered fallen logs scaled with forest density
+    const logBase = level.biome === 'sand' ? 2 : 5;
+    biomeTargets.set('log', Math.round(logBase * densityMult));
+
+    const speciesTargets = new Map<ProceduralTreeSpecies, number>();
+    for (const sp of TREE_SPECIES_LIST) {
+      const spScale = natureStudio?.speciesDensityScales[sp] ?? 1.0;
+      const baseSp = biomeTargets.get(sp) ?? 0;
+      const count =
+        baseSp > 0
+          ? Math.round(baseSp * spScale)
+          : spScale > 1.02
+            ? Math.round((spScale - 1) * 10 * Math.max(0.5, densityMult))
+            : 0;
+      if (count > 0) speciesTargets.set(sp, count);
+    }
 
     const bySpecies = new Map<ProceduralTreeSpecies, ScenicTreeInstance[]>();
     const halfW = level.width * 0.45;
     const halfD = level.depth * 0.44;
 
-    for (let i = 0; i < targetCount * 2 && this.countMapTotal(bySpecies) < targetCount; i++) {
-      const rx = (seededRandom(level.seed, i * 17 + 1) * 2 - 1) * halfW;
-      // Place scenic groves in background hills (z > 10) and far flanks (|x| > 72), keeping foreground camera view open
-      const rzRand = seededRandom(level.seed, i * 17 + 2);
-      const rz =
-        rzRand < 0.14 && Math.abs(rx) > 70
-          ? -14 - rzRand * 100
-          : 10 + rzRand * (halfD - 10);
+    let seedIdx = 0;
+    for (const sp of TREE_SPECIES_LIST) {
+      const targetForSp = speciesTargets.get(sp) ?? 0;
+      if (targetForSp <= 0) continue;
 
-      const ry = sampleHeight(rx, rz);
-      if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 4.2)) continue;
-      if (sampleNormalY(rx, rz) < 0.74) continue;
+      const list: ScenicTreeInstance[] = [];
+      for (let attempt = 0; attempt < targetForSp * 3 && list.length < targetForSp; attempt++) {
+        seedIdx++;
+        const rx = (seededRandom(level.seed, seedIdx * 17 + 1) * 2 - 1) * halfW;
+        const rzRand = seededRandom(level.seed, seedIdx * 17 + 2);
+        const rz =
+          rzRand < 0.14 && Math.abs(rx) > 70
+            ? -14 - rzRand * 100
+            : 10 + rzRand * (halfD - 10);
 
-      const species = getBiomeTreeSpecies(level.biome, i);
-      const list = bySpecies.get(species) ?? [];
-      list.push({
-        species,
-        x: rx,
-        y: ry - 0.12,
-        z: rz,
-        rotY: seededRandom(level.seed, i * 17 + 3) * Math.PI * 2,
-        scale: 0.78 + seededRandom(level.seed, i * 17 + 4) * 0.56,
-        phase: (rx * 0.31 + rz * 0.27) % (Math.PI * 2),
-        tint: seededRandom(level.seed, i * 17 + 5),
-      });
-      bySpecies.set(species, list);
+        const ry = sampleHeight(rx, rz);
+        if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 4.2)) continue;
+        if (sampleNormalY(rx, rz) < 0.74) continue;
+
+        const varRand = seededRandom(level.seed, seedIdx * 17 + 4) - 0.5;
+        const instScale = Math.max(0.28, (1.06 + varRand * sizeVariation) * sizeScale);
+
+        list.push({
+          species: sp,
+          x: rx,
+          y: ry - 0.12,
+          z: rz,
+          rotY: seededRandom(level.seed, seedIdx * 17 + 3) * Math.PI * 2,
+          scale: instScale,
+          phase: (rx * 0.31 + rz * 0.27) % (Math.PI * 2),
+          tint: seededRandom(level.seed, seedIdx * 17 + 5),
+        });
+      }
+      if (list.length > 0) {
+        bySpecies.set(sp, list);
+        this.treeCountTotal += list.length;
+      }
     }
 
     bySpecies.forEach((instances, species) => {
@@ -235,26 +388,23 @@ export class NatureManager {
     });
   }
 
-  private countMapTotal(map: Map<ProceduralTreeSpecies, ScenicTreeInstance[]>): number {
-    let total = 0;
-    map.forEach((arr) => {
-      total += arr.length;
-    });
-    return total;
-  }
-
   private populateShrubsAndStones(
     scene: Scene,
     level: LevelConfig,
     config: WorldConfig,
     covers: readonly CoverObject[],
     sampleHeight: (x: number, z: number) => number,
-    sampleNormalY: (x: number, z: number) => number
+    sampleNormalY: (x: number, z: number) => number,
+    natureStudio?: NatureStudioConfig
   ): void {
     const shrubCount = Math.round(
-      (level.biome === 'sand' ? 28 : 56) * config.natureDensityScale
+      (level.biome === 'sand' ? 28 : 56) *
+        config.natureDensityScale *
+        (natureStudio?.shrubDensityScale ?? 1.0)
     );
-    const stoneCount = Math.round(42 * config.natureDensityScale);
+    const stoneCount = Math.round(
+      42 * config.natureDensityScale * (natureStudio?.rockDensityScale ?? 1.0)
+    );
 
     const primaryShrub = createShrubTemplate(
       level.biome === 'sand' ? 'desertScrub' : 'bush',
@@ -277,16 +427,20 @@ export class NatureManager {
       scaleMin: number,
       scaleMax: number,
       allowNearLane: boolean
-    ) => {
+    ): { mesh: Mesh; count: number } | null => {
+      if (count <= 0) {
+        mesh.dispose();
+        return null;
+      }
       const matrices: number[] = [];
       const colors: number[] = [];
-      for (let i = 0; i < count * 2 && matrices.length < count * 16; i++) {
+      let placed = 0;
+      for (let i = 0; i < count * 2 && placed < count; i++) {
         const rx = (seededRandom(level.seed + seedOffset, i * 13 + 1) * 2 - 1) * (level.width * 0.45);
         const rz = (seededRandom(level.seed + seedOffset, i * 13 + 2) * 2 - 1) * (level.depth * 0.44);
         const ry = sampleHeight(rx, rz);
 
         if (allowNearLane) {
-          // Small stones/ferns can appear on gentle flanks near lane edge, still clear of tanks/covers
           if (Math.abs(rz) < 5.5) continue;
           if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 2.8)) continue;
         } else {
@@ -307,6 +461,7 @@ export class NatureManager {
         const arr = this.matScratch.asArray();
         for (let m = 0; m < 16; m++) matrices.push(arr[m]);
         colors.push(tint, tint, tint, 1);
+        placed++;
       }
 
       if (matrices.length === 0) {
@@ -317,13 +472,19 @@ export class NatureManager {
       mesh.thinInstanceSetBuffer('matrix', new Float32Array(matrices), 16, true);
       mesh.thinInstanceSetBuffer('color', new Float32Array(colors), 4, true);
       mesh.thinInstanceRefreshBoundingInfo(false);
-      return mesh;
+      return { mesh, count: placed };
     };
 
     const bushRes = buildPropBatch(primaryShrub, Math.ceil(shrubCount * 0.55), 300, 0.76, 0.7, 1.35, false);
-    if (bushRes) this.shrubMeshes.push(bushRes);
+    if (bushRes) {
+      this.shrubMeshes.push(bushRes.mesh);
+      this.shrubCountTotal += bushRes.count;
+    }
     const fernRes = buildPropBatch(fernShrub, Math.floor(shrubCount * 0.45), 450, 0.76, 0.75, 1.4, true);
-    if (fernRes) this.shrubMeshes.push(fernRes);
+    if (fernRes) {
+      this.shrubMeshes.push(fernRes.mesh);
+      this.shrubCountTotal += fernRes.count;
+    }
 
     const pebbles = buildDetailedRockMesh(
       'pebbleCluster',
@@ -343,9 +504,15 @@ export class NatureManager {
     );
 
     const pebRes = buildPropBatch(pebbles, Math.ceil(stoneCount * 0.6), 600, 0.55, 0.65, 1.3, true);
-    if (pebRes) this.stoneMeshes.push(pebRes);
+    if (pebRes) {
+      this.stoneMeshes.push(pebRes.mesh);
+      this.stoneCountTotal += pebRes.count;
+    }
     const stoneRes = buildPropBatch(fieldstone, Math.floor(stoneCount * 0.4), 750, 0.58, 0.45, 0.9, false);
-    if (stoneRes) this.stoneMeshes.push(stoneRes);
+    if (stoneRes) {
+      this.stoneMeshes.push(stoneRes.mesh);
+      this.stoneCountTotal += stoneRes.count;
+    }
   }
 
   private populateGrass(
@@ -354,10 +521,15 @@ export class NatureManager {
     config: WorldConfig,
     covers: readonly CoverObject[],
     sampleHeight: (x: number, z: number) => number,
-    sampleNormalY: (x: number, z: number) => number
+    sampleNormalY: (x: number, z: number) => number,
+    natureStudio?: NatureStudioConfig
   ): void {
+    const grassScale = natureStudio?.grassDensityScale ?? 1.0;
+    const grassVar = natureStudio?.grassVariation ?? 0.85;
     const targetTufts = Math.round(
-      config.grassTuftCount * (level.biome === 'sand' ? 0.35 : level.biome === 'snow' ? 0.5 : 1.0)
+      config.grassTuftCount *
+        (level.biome === 'sand' ? 0.35 : level.biome === 'snow' ? 0.5 : 1.0) *
+        grassScale
     );
     const placements: GrassPlacement[] = [];
 
@@ -385,16 +557,18 @@ export class NatureManager {
       }
       if (blocked) continue;
 
-      const rScale = seededRandom(level.seed + 900, i * 11 + 3);
-      const rHeight = seededRandom(level.seed + 900, i * 11 + 4);
+      const rScale = seededRandom(level.seed + 900, i * 11 + 3) - 0.5;
+      const rHeight = seededRandom(level.seed + 900, i * 11 + 4) - 0.5;
+      const sxz = Math.max(0.45, 1.05 + rScale * 0.75 * grassVar);
+      const sy = Math.max(0.4, 1.02 + rHeight * 0.85 * grassVar);
       placements.push({
         x: rx,
         y: ry,
         z: rz,
         rotY: seededRandom(level.seed + 900, i * 11 + 5) * Math.PI * 2,
-        scaleX: 0.75 + rScale * 0.75,
-        scaleY: 0.65 + rHeight * 0.85,
-        scaleZ: 0.75 + rScale * 0.75,
+        scaleX: sxz,
+        scaleY: sy,
+        scaleZ: sxz,
         phase: (rx * 0.45 + rz * 0.35) % (Math.PI * 2),
         tint: seededRandom(level.seed + 900, i * 11 + 6),
         active: true,
@@ -405,11 +579,13 @@ export class NatureManager {
   }
 
   public applyWeather(weather: WorldWeatherState, reaction?: VegetationReactionState): void {
+    this.lastWeather = weather;
+    this.lastReaction = reaction;
     const palette = this.materials.applyWeather(this.level.biome, weather, reaction);
     this.grassSystem?.updatePaletteColors(palette);
 
     const snowAmount = reaction ? reaction.branchSnowLoad : weather.snowCoverage;
-    const showSnow = snowAmount > 0.28 || this.level.biome === 'snow';
+    const showSnow = snowAmount > 0.28 || (this.level.biome === 'snow' && snowAmount > 0.05);
     for (const batch of this.treeBatches) {
       if (batch.template.snowMesh) {
         batch.template.snowMesh.setEnabled(showSnow);
@@ -431,7 +607,8 @@ export class NatureManager {
     camX: number,
     camZ: number,
     dt: number,
-    grassScaleFactor = 1.0
+    grassScaleFactor = 1.0,
+    foliageFlutterScale = 1.0
   ): void {
     this.grassSystem?.update(wind, camX, camZ, dt, grassScaleFactor);
 
@@ -454,9 +631,12 @@ export class NatureManager {
         const inst = list[i];
         const osc =
           Math.sin(wind.elapsedSeconds * 1.9 + inst.phase) *
-          (0.012 + wind.speed * 0.0022);
+          (0.012 + wind.speed * 0.0022) *
+          foliageFlutterScale;
         const tiltZ = baseLeanZ - osc;
-        const tiltX = baseLeanX + Math.cos(wind.elapsedSeconds * 1.5 + inst.phase) * 0.008;
+        const tiltX =
+          baseLeanX +
+          Math.cos(wind.elapsedSeconds * 1.5 + inst.phase) * 0.008 * foliageFlutterScale;
 
         this.scaleScratch.set(inst.scale, inst.scale, inst.scale);
         this.posScratch.set(inst.x, inst.y, inst.z);
@@ -477,8 +657,24 @@ export class NatureManager {
     }
   }
 
+  public applyQualityConfig(config: WorldConfig): void {
+    this.qualityTier = config.qualityTier;
+    this.grassSystem?.applyQualityConfig(config);
+  }
+
   public getMaterials(): NatureMaterials {
     return this.materials;
+  }
+
+  public getInstanceCounts(): NatureInstanceCounts {
+    const grass = this.grassSystem?.getActiveInstanceCount() ?? 0;
+    return {
+      trees: this.treeCountTotal,
+      shrubs: this.shrubCountTotal,
+      rocks: this.stoneCountTotal,
+      grass,
+      total: this.treeCountTotal + this.shrubCountTotal + this.stoneCountTotal + grass,
+    };
   }
 
   public getReflectionMeshes(): Mesh[] {
@@ -486,27 +682,18 @@ export class NatureManager {
     for (const batch of this.treeBatches) {
       meshes.push(batch.template.trunkMesh);
       if (batch.template.crownMesh) meshes.push(batch.template.crownMesh);
+      if (batch.template.snowMesh && batch.template.snowMesh.isEnabled()) {
+        meshes.push(batch.template.snowMesh);
+      }
     }
+    for (const m of this.shrubMeshes) meshes.push(m);
+    for (const m of this.stoneMeshes) meshes.push(m);
     return meshes;
   }
 
   public dispose(): void {
-    for (const batch of this.treeBatches) {
-      batch.template.trunkMesh.dispose();
-      batch.template.crownMesh?.dispose();
-      batch.template.snowMesh?.dispose();
-    }
-    this.treeBatches = [];
-
-    for (const m of this.shrubMeshes) m.dispose();
-    this.shrubMeshes = [];
-
-    for (const m of this.stoneMeshes) m.dispose();
-    this.stoneMeshes = [];
-
-    this.grassSystem?.dispose();
-    this.grassSystem = null;
-
+    this.clearGeometryBatches();
     this.materials.dispose();
   }
 }
+
