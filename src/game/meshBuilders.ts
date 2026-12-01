@@ -31,6 +31,7 @@ export interface TankRig {
 export interface CoverRig {
   id: string;
   root: TransformNode;
+  crownNode?: TransformNode | null;
   meshes: Mesh[];
   kind: CoverObject['kind'];
   baseRotY: number;

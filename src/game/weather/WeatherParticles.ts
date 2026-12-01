@@ -1,0 +1,554 @@
+import {
+  Color4,
+  DynamicTexture,
+  ParticleSystem,
+  Scene,
+  Vector3,
+} from '@babylonjs/core';
+import type { WorldConfig, WorldQualityTier } from '../world/WorldConfig';
+import type { PrecipitationType, WorldWeatherState } from '../world/WorldState';
+import type { WindSample } from './WindSystem';
+
+export interface WeatherParticleProfile {
+  type: PrecipitationType;
+  emitRate: number;
+  splashEmitRate: number;
+  minSize: number;
+  maxSize: number;
+  minLifeTime: number;
+  maxLifeTime: number;
+  emitterHeight: number;
+  boxHalfX: number;
+  boxHalfZ: number;
+  minVelX: number;
+  maxVelX: number;
+  minVelY: number;
+  maxVelY: number;
+  minVelZ: number;
+  maxVelZ: number;
+  color1: [number, number, number, number];
+  color2: [number, number, number, number];
+}
+
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+export function computeWeatherParticleProfile(
+  weather: WorldWeatherState,
+  wind: WindSample,
+  maxParticles: number,
+  qualityTier: WorldQualityTier
+): WeatherParticleProfile {
+  const type: PrecipitationType =
+    weather.precipitationIntensity <= 0.02 ? 'none' : weather.precipitationType;
+  const intensity = clamp01(weather.precipitationIntensity);
+  const densityScale = qualityTier === 'low' ? 0.58 : qualityTier === 'medium' ? 0.82 : 1.0;
+
+  // Distance-reduced focused volume centered around camera target instead of sprawling full map
+  const boxHalfX = qualityTier === 'low' ? 38 : 66;
+  const boxHalfZ = qualityTier === 'low' ? 22 : 36;
+  const lowBoost = qualityTier === 'low' ? 0.85 : qualityTier === 'medium' ? 0.88 : 1.0;
+
+  if (type === 'rain') {
+    return {
+      type,
+      emitRate: maxParticles * 0.95 * intensity * lowBoost,
+      splashEmitRate: maxParticles * 0.22 * intensity * lowBoost,
+      minSize: 0.45,
+      maxSize: 0.95,
+      minLifeTime: 0.85,
+      maxLifeTime: 1.35,
+      emitterHeight: 30,
+      boxHalfX,
+      boxHalfZ,
+      minVelX: wind.x * 0.95 - 1.5,
+      maxVelX: wind.x * 1.18 + 1.5,
+      minVelY: -36,
+      maxVelY: -28,
+      minVelZ: wind.z * 0.65 - 1.0,
+      maxVelZ: wind.z * 0.85 + 1.0,
+      color1: [0.8, 0.9, 1.0, 0.68 * intensity],
+      color2: [0.68, 0.82, 0.96, 0.42 * intensity],
+    };
+  }
+
+  if (type === 'hail') {
+    return {
+      type,
+      emitRate: maxParticles * 0.82 * intensity * lowBoost,
+      splashEmitRate: maxParticles * 0.24 * intensity * lowBoost,
+      minSize: 0.24,
+      maxSize: 0.48,
+      minLifeTime: 0.85,
+      maxLifeTime: 1.25,
+      emitterHeight: 32,
+      boxHalfX,
+      boxHalfZ,
+      minVelX: wind.x * 0.8 - 1.5,
+      maxVelX: wind.x * 1.05 + 1.5,
+      minVelY: -44,
+      maxVelY: -34,
+      minVelZ: wind.z * 0.6 - 1.0,
+      maxVelZ: wind.z * 0.8 + 1.0,
+      color1: [0.92, 0.96, 1.0, 0.85 * intensity],
+      color2: [0.76, 0.85, 0.96, 0.6 * intensity],
+    };
+  }
+
+  if (type === 'sand') {
+    return {
+      type,
+      emitRate: maxParticles * 0.78 * intensity * lowBoost,
+      splashEmitRate: maxParticles * 0.2 * intensity * lowBoost,
+      minSize: 0.45,
+      maxSize: 1.25,
+      minLifeTime: 1.15,
+      maxLifeTime: 2.0,
+      emitterHeight: 11,
+      boxHalfX: boxHalfX * 0.95,
+      boxHalfZ: boxHalfZ * 0.85,
+      minVelX: wind.x * 1.55,
+      maxVelX: wind.x * 2.15,
+      minVelY: -1.6,
+      maxVelY: 1.4,
+      minVelZ: wind.z * 0.9 - 1.8,
+      maxVelZ: wind.z * 1.2 + 1.8,
+      // Natural warm ochre dust under BLENDMODE_STANDARD
+      color1: [0.78, 0.61, 0.38, 0.42 * intensity],
+      color2: [0.64, 0.48, 0.3, 0.22 * intensity],
+    };
+  }
+
+  if (type === 'snow') {
+    return {
+      type,
+      emitRate: maxParticles * 0.9 * intensity * lowBoost,
+      splashEmitRate: wind.speed > 7 ? maxParticles * 0.16 * intensity * lowBoost : 0,
+      minSize: 0.32,
+      maxSize: 0.85,
+      minLifeTime: 1.9,
+      maxLifeTime: 3.1,
+      emitterHeight: 28,
+      boxHalfX,
+      boxHalfZ,
+      minVelX: wind.x * 1.05 - 2.4,
+      maxVelX: wind.x * 1.45 + 2.4,
+      minVelY: -12.0,
+      maxVelY: -6.5,
+      minVelZ: wind.z * 0.85 - 2.0,
+      maxVelZ: wind.z * 1.15 + 2.0,
+      color1: [0.95, 0.98, 1.0, 0.86 * intensity],
+      color2: [0.84, 0.91, 0.98, 0.54 * intensity],
+    };
+  }
+
+  return {
+    type: 'none',
+    emitRate: 0,
+    splashEmitRate: 0,
+    minSize: 0.2,
+    maxSize: 0.4,
+    minLifeTime: 1,
+    maxLifeTime: 1.5,
+    emitterHeight: 32,
+    boxHalfX,
+    boxHalfZ,
+    minVelX: 0,
+    maxVelX: 0,
+    minVelY: -10,
+    maxVelY: -8,
+    minVelZ: 0,
+    maxVelZ: 0,
+    color1: [1, 1, 1, 0],
+    color2: [1, 1, 1, 0],
+  };
+}
+
+export interface LightningEventInfo {
+  intensity: number;
+  distanceMeters: number;
+  thunderDelaySeconds: number;
+}
+
+export interface ThunderTriggerInfo {
+  intensity: number;
+  distanceMeters: number;
+}
+
+/**
+ * Pure lightning & speed-of-sound delayed thunder state machine.
+ */
+export class StormLightningScheduler {
+  private cooldownSeconds = 6.0;
+  private flashTimer = 0;
+  private flashPeak = 0;
+  private pendingThunders: Array<{ remaining: number; intensity: number; distanceMeters: number }> = [];
+  private rng: () => number;
+
+  constructor(rng: () => number = Math.random) {
+    this.rng = rng;
+  }
+
+  public isStormEligible(weather: WorldWeatherState): boolean {
+    return (
+      weather.preset === 'stormy' ||
+      (weather.precipitationType === 'rain' &&
+        weather.cloudDensity >= 0.84 &&
+        weather.precipitationIntensity >= 0.84)
+    );
+  }
+
+  public update(
+    dt: number,
+    weather: WorldWeatherState,
+    enabled: boolean
+  ): {
+    flashIntensity: number;
+    lightningTriggered: LightningEventInfo | null;
+    thunderTriggered: ThunderTriggerInfo | null;
+  } {
+    let lightningTriggered: LightningEventInfo | null = null;
+    let thunderTriggered: ThunderTriggerInfo | null = null;
+
+    // Advance delayed thunder queue
+    for (let i = this.pendingThunders.length - 1; i >= 0; i--) {
+      const item = this.pendingThunders[i];
+      item.remaining -= dt;
+      if (item.remaining <= 0) {
+        thunderTriggered = {
+          intensity: item.intensity,
+          distanceMeters: item.distanceMeters,
+        };
+        this.pendingThunders.splice(i, 1);
+      }
+    }
+
+    // Active lightning flicker decay (double pulse)
+    let flashIntensity = 0;
+    if (this.flashTimer > 0) {
+      this.flashTimer = Math.max(0, this.flashTimer - dt);
+      const u = 1 - this.flashTimer / 0.36;
+      const pulse1 = Math.exp(-Math.pow((u - 0.14) * 11, 2));
+      const pulse2 = 0.65 * Math.exp(-Math.pow((u - 0.48) * 13, 2));
+      flashIntensity = this.flashPeak * Math.min(1, pulse1 + pulse2);
+    }
+
+    if (enabled && this.isStormEligible(weather)) {
+      this.cooldownSeconds -= dt;
+      if (this.cooldownSeconds <= 0) {
+        this.cooldownSeconds = 5.5 + this.rng() * 8.5;
+        this.flashTimer = 0.36;
+        this.flashPeak = 0.72 + this.rng() * 0.28;
+
+        // Speed of sound ~ 343 m/s -> 300m..1400m yields ~0.87s..4.08s delay
+        const distanceMeters = 300 + this.rng() * 1100;
+        const thunderDelaySeconds = distanceMeters / 343;
+
+        this.pendingThunders.push({
+          remaining: thunderDelaySeconds,
+          intensity: this.flashPeak,
+          distanceMeters,
+        });
+
+        lightningTriggered = {
+          intensity: this.flashPeak,
+          distanceMeters,
+          thunderDelaySeconds,
+        };
+        flashIntensity = this.flashPeak * 0.85;
+      }
+    } else {
+      this.cooldownSeconds = Math.min(this.cooldownSeconds, 3.5);
+    }
+
+    return { flashIntensity, lightningTriggered, thunderTriggered };
+  }
+
+  public reset(): void {
+    this.flashTimer = 0;
+    this.flashPeak = 0;
+    this.pendingThunders = [];
+    this.cooldownSeconds = 5.0;
+  }
+}
+
+function createCachedTexture(
+  scene: Scene,
+  name: string,
+  draw: (ctx: ReturnType<DynamicTexture['getContext']>) => void
+): DynamicTexture {
+  const tex = new DynamicTexture(name, 32, scene, false);
+  const ctx = tex.getContext();
+  ctx.clearRect(0, 0, 32, 32);
+  draw(ctx);
+  tex.update();
+  tex.hasAlpha = true;
+  return tex;
+}
+
+export class WeatherParticles {
+  private scene: Scene;
+  private primaryPs: ParticleSystem;
+  private impactPs: ParticleSystem;
+  private textures: Record<Exclude<PrecipitationType, 'none'> | 'splash', DynamicTexture>;
+  private activeType: PrecipitationType = 'none';
+  private maxParticles: number;
+  private qualityTier: WorldQualityTier;
+  private lightningScheduler: StormLightningScheduler;
+  private currentFlashIntensity = 0;
+
+  private readonly emitterScratch = new Vector3();
+  private readonly impactEmitterScratch = new Vector3();
+
+  constructor(scene: Scene, config: WorldConfig) {
+    this.scene = scene;
+    this.maxParticles = config.maxWeatherParticles;
+    this.qualityTier = config.qualityTier;
+    this.lightningScheduler = new StormLightningScheduler();
+
+    // Create all 5 textures ONCE and reuse cleanly across transitions
+    this.textures = {
+      rain: createCachedTexture(scene, 'wp-rain-tex', (ctx) => {
+        const g = ctx.createLinearGradient(0, 1, 0, 31);
+        g.addColorStop(0, 'rgba(255,255,255,0)');
+        g.addColorStop(0.35, 'rgba(255,255,255,0.92)');
+        g.addColorStop(1, 'rgba(255,255,255,0.2)');
+        ctx.fillStyle = g;
+        ctx.fillRect(14, 1, 4, 30);
+      }),
+      snow: createCachedTexture(scene, 'wp-snow-tex', (ctx) => {
+        const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 11);
+        g.addColorStop(0, 'rgba(255,255,255,0.95)');
+        g.addColorStop(0.55, 'rgba(240,248,255,0.55)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(16, 16, 11, 0, Math.PI * 2);
+        ctx.fill();
+      }),
+      hail: createCachedTexture(scene, 'wp-hail-tex', (ctx) => {
+        const g = ctx.createRadialGradient(15, 15, 1, 16, 16, 7);
+        g.addColorStop(0, 'rgba(255,255,255,0.98)');
+        g.addColorStop(0.7, 'rgba(220,235,255,0.75)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(16, 16, 7, 0, Math.PI * 2);
+        ctx.fill();
+      }),
+      sand: createCachedTexture(scene, 'wp-sand-tex', (ctx) => {
+        // Soft tapered dust wisp (no rectangular edges)
+        const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 13);
+        g.addColorStop(0, 'rgba(255,248,232,0.82)');
+        g.addColorStop(0.5, 'rgba(248,235,210,0.36)');
+        g.addColorStop(1, 'rgba(240,225,200,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(16, 16, 13, 0, Math.PI * 2);
+        ctx.fill();
+      }),
+      splash: createCachedTexture(scene, 'wp-splash-tex', (ctx) => {
+        // Soft translucent mist droplet puff instead of hard ring glyph
+        const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 11);
+        g.addColorStop(0, 'rgba(255,255,255,0.65)');
+        g.addColorStop(0.55, 'rgba(235,245,255,0.28)');
+        g.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        ctx.arc(16, 16, 11, 0, Math.PI * 2);
+        ctx.fill();
+      }),
+    };
+
+    this.primaryPs = new ParticleSystem('weather-primary-ps', Math.max(160, this.maxParticles), scene);
+    this.primaryPs.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    this.primaryPs.particleTexture = this.textures.rain;
+    this.primaryPs.emitter = new Vector3(0, 32, 0);
+    this.primaryPs.emitRate = 0;
+
+    this.impactPs = new ParticleSystem(
+      'weather-impact-ps',
+      Math.max(48, Math.round(this.maxParticles * 0.28)),
+      scene
+    );
+    this.impactPs.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    this.impactPs.particleTexture = this.textures.splash;
+    this.impactPs.emitter = new Vector3(0, 0, 0);
+    this.impactPs.emitRate = 0;
+  }
+
+  public applyQualityConfig(config: WorldConfig): void {
+    this.maxParticles = config.maxWeatherParticles;
+    this.qualityTier = config.qualityTier;
+  }
+
+  public getFlashIntensity(): number {
+    return this.currentFlashIntensity;
+  }
+
+  public update(params: {
+    weather: WorldWeatherState;
+    wind: WindSample;
+    focusX: number;
+    focusZ: number;
+    sampleGroundY: (x: number, z: number) => number;
+    waterLevel: number;
+    dt: number;
+    enableLightning: boolean;
+    onLightning?: (info: LightningEventInfo) => void;
+    onThunder?: (info: ThunderTriggerInfo) => void;
+  }): number {
+    const {
+      weather,
+      wind,
+      focusX,
+      focusZ,
+      sampleGroundY,
+      waterLevel,
+      dt,
+      enableLightning,
+      onLightning,
+      onThunder,
+    } = params;
+
+    // 1. Storm lightning + speed-of-sound delayed thunder
+    const storm = this.lightningScheduler.update(dt, weather, enableLightning);
+    this.currentFlashIntensity = storm.flashIntensity;
+    if (storm.lightningTriggered) {
+      onLightning?.(storm.lightningTriggered);
+    }
+    if (storm.thunderTriggered) {
+      onThunder?.(storm.thunderTriggered);
+    }
+
+    // 2. Unified precipitation particle configuration
+    const profile = computeWeatherParticleProfile(
+      weather,
+      wind,
+      this.maxParticles,
+      this.qualityTier
+    );
+
+    if (profile.type === 'none') {
+      if (this.activeType !== 'none') {
+        this.primaryPs.emitRate = 0;
+        this.primaryPs.stop();
+        this.impactPs.emitRate = 0;
+        this.impactPs.stop();
+        this.activeType = 'none';
+      }
+      return this.currentFlashIntensity;
+    }
+
+    if (profile.type !== this.activeType) {
+      this.activeType = profile.type;
+      this.primaryPs.particleTexture = this.textures[profile.type];
+      if (!this.primaryPs.isStarted()) this.primaryPs.start();
+    }
+
+    // Center emitter on camera/battlefield focus for distance-based particle efficiency
+    const clampedFocusX = Math.max(-90, Math.min(90, focusX));
+    const clampedFocusZ = Math.max(-35, Math.min(35, focusZ));
+    const leadX = profile.type === 'sand' ? -wind.dirX * 16 : 0;
+
+    this.emitterScratch.set(clampedFocusX + leadX, profile.emitterHeight, clampedFocusZ);
+    this.primaryPs.emitter = this.emitterScratch;
+    this.primaryPs.minEmitBox = new Vector3(-profile.boxHalfX, -3, -profile.boxHalfZ);
+    this.primaryPs.maxEmitBox = new Vector3(profile.boxHalfX, 5, profile.boxHalfZ);
+    this.primaryPs.color1 = new Color4(
+      profile.color1[0],
+      profile.color1[1],
+      profile.color1[2],
+      profile.color1[3]
+    );
+    this.primaryPs.color2 = new Color4(
+      profile.color2[0],
+      profile.color2[1],
+      profile.color2[2],
+      profile.color2[3]
+    );
+    this.primaryPs.minSize = profile.minSize;
+    this.primaryPs.maxSize = profile.maxSize;
+    this.primaryPs.minLifeTime = profile.minLifeTime;
+    this.primaryPs.maxLifeTime = profile.maxLifeTime;
+    this.primaryPs.direction1 = new Vector3(profile.minVelX, profile.minVelY, profile.minVelZ);
+    this.primaryPs.direction2 = new Vector3(profile.maxVelX, profile.maxVelY, profile.maxVelZ);
+    this.primaryPs.emitRate = profile.emitRate;
+    if (!this.primaryPs.isStarted()) {
+      this.primaryPs.start();
+    }
+
+    // 3. Subtle ground / water splash & bounce interaction
+    if (profile.splashEmitRate > 1) {
+      const groundH = Math.max(waterLevel + 0.08, sampleGroundY(clampedFocusX, clampedFocusZ) + 0.15);
+      this.impactEmitterScratch.set(clampedFocusX, groundH, clampedFocusZ);
+      this.impactPs.emitter = this.impactEmitterScratch;
+      this.impactPs.minEmitBox = new Vector3(-profile.boxHalfX * 0.72, -0.3, -profile.boxHalfZ * 0.65);
+      this.impactPs.maxEmitBox = new Vector3(profile.boxHalfX * 0.72, 1.4, profile.boxHalfZ * 0.65);
+
+      if (profile.type === 'rain') {
+        this.impactPs.particleTexture = this.textures.splash;
+        this.impactPs.minSize = 0.25;
+        this.impactPs.maxSize = 0.55;
+        this.impactPs.minLifeTime = 0.16;
+        this.impactPs.maxLifeTime = 0.3;
+        this.impactPs.direction1 = new Vector3(-0.6, 2.2, -0.6);
+        this.impactPs.direction2 = new Vector3(0.6, 4.2, 0.6);
+        this.impactPs.color1 = new Color4(0.8, 0.9, 1.0, 0.38);
+        this.impactPs.color2 = new Color4(0.7, 0.85, 0.98, 0.18);
+      } else if (profile.type === 'hail') {
+        this.impactPs.particleTexture = this.textures.hail;
+        this.impactPs.minSize = 0.16;
+        this.impactPs.maxSize = 0.3;
+        this.impactPs.minLifeTime = 0.22;
+        this.impactPs.maxLifeTime = 0.42;
+        this.impactPs.direction1 = new Vector3(wind.x * 0.25 - 2.2, 4.5, -2.2);
+        this.impactPs.direction2 = new Vector3(wind.x * 0.25 + 2.2, 8.0, 2.2);
+        this.impactPs.color1 = new Color4(0.92, 0.97, 1.0, 0.7);
+        this.impactPs.color2 = new Color4(0.8, 0.9, 0.98, 0.4);
+      } else if (profile.type === 'sand') {
+        this.impactPs.particleTexture = this.textures.sand;
+        this.impactPs.minSize = 0.45;
+        this.impactPs.maxSize = 1.05;
+        this.impactPs.minLifeTime = 0.55;
+        this.impactPs.maxLifeTime = 1.1;
+        this.impactPs.direction1 = new Vector3(wind.x * 1.4, 0.4, wind.z * 0.8 - 1.2);
+        this.impactPs.direction2 = new Vector3(wind.x * 1.9, 2.2, wind.z * 1.0 + 1.2);
+        this.impactPs.color1 = new Color4(0.82, 0.66, 0.42, 0.26);
+        this.impactPs.color2 = new Color4(0.7, 0.54, 0.34, 0.12);
+      } else {
+        // Spindrift snow near ground
+        this.impactPs.particleTexture = this.textures.snow;
+        this.impactPs.minSize = 0.22;
+        this.impactPs.maxSize = 0.5;
+        this.impactPs.minLifeTime = 0.5;
+        this.impactPs.maxLifeTime = 1.0;
+        this.impactPs.direction1 = new Vector3(wind.x * 0.9, 0.3, wind.z * 0.7 - 1.0);
+        this.impactPs.direction2 = new Vector3(wind.x * 1.3, 1.8, wind.z * 0.9 + 1.0);
+        this.impactPs.color1 = new Color4(0.95, 0.98, 1.0, 0.42);
+        this.impactPs.color2 = new Color4(0.85, 0.92, 0.98, 0.2);
+      }
+
+      this.impactPs.emitRate = profile.splashEmitRate;
+      if (!this.impactPs.isStarted()) {
+        this.impactPs.start();
+      }
+    } else if (this.impactPs.isStarted()) {
+      this.impactPs.emitRate = 0;
+      this.impactPs.stop();
+    }
+
+    return this.currentFlashIntensity;
+  }
+
+  public dispose(): void {
+    this.primaryPs.dispose();
+    this.impactPs.dispose();
+    this.textures.rain.dispose();
+    this.textures.snow.dispose();
+    this.textures.hail.dispose();
+    this.textures.sand.dispose();
+    this.textures.splash.dispose();
+  }
+}

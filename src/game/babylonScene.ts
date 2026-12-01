@@ -1,6 +1,5 @@
 import {
   Color3,
-  Color4,
   DirectionalLight,
   DynamicTexture,
   Engine,
@@ -8,7 +7,6 @@ import {
   Matrix,
   Mesh,
   MeshBuilder,
-  ParticleSystem,
   PBRMaterial,
   PointLight,
   Quaternion,
@@ -43,10 +41,7 @@ import {
   type CoverRig,
   type TankRig,
 } from './meshBuilders';
-import {
-  buildCoverRigCustom,
-  buildGroundVegetationScatter,
-} from './proceduralAssets';
+import { buildCoverRigCustom } from './proceduralAssets';
 import {
   checkWinnerTeam,
   computeAIFiringSolution,
@@ -55,10 +50,9 @@ import {
   getNextAliveTankId,
 } from './rules';
 import { ASSET_TEXTURES, createLoadedTexture, createProceduralNormalMap } from './textures';
-import {
-  createProceduralSky,
-  type ProceduralSkyHandles,
-} from './proceduralSky';
+import type { TimeOfDayPreset } from './atmosphere/SunSystem';
+import { WorldController } from './world/WorldController';
+import type { WeatherPresetId } from './world/WorldState';
 import {
   applyWebGL2RenderingPipeline,
   createWebGL2Engine,
@@ -158,6 +152,7 @@ export class BattlefieldController {
   private engineError: string | null = null;
   private disposed = false;
   private rafId: number | null = null;
+  private softwareTimerId: ReturnType<typeof setTimeout> | null = null;
 
   private level: LevelConfig = getLevelById('verdant-valley');
   private heights: Float32Array = new Float32Array(0);
@@ -166,10 +161,6 @@ export class BattlefieldController {
   private terrainMat: PBRMaterial | null = null;
   private waterMesh: Mesh | null = null;
   private waterMat: PBRMaterial | null = null;
-  private skyDome: Mesh | null = null;
-  private skyMat: StandardMaterial | null = null;
-  private proceduralSky: ProceduralSkyHandles | null = null;
-  private vegetationScatter: TransformNode | null = null;
 
   private armorTex: Texture | null = null;
   private concreteTex: Texture | null = null;
@@ -196,7 +187,7 @@ export class BattlefieldController {
     timer: 0,
   };
 
-  private weatherParticles: ParticleSystem | null = null;
+  private worldController: WorldController | null = null;
   private debrisPool: DebrisShard[] = [];
   private shockwavePool: ShockwaveRing[] = [];
   private flashLight: PointLight | null = null;
@@ -310,6 +301,8 @@ export class BattlefieldController {
     this.camera.maxZ = 650;
     this.camera.fov = 0.78;
 
+    this.worldController = new WorldController(this.level, this.isSoftwareGl);
+
     this.setupLighting();
     this.setupSharedTextures();
     this.setupPools();
@@ -323,21 +316,31 @@ export class BattlefieldController {
     this.resizeObserver.observe(this.canvas);
 
     let lastTime = performance.now();
-    let lastRender = 0;
-    this.engine.runRenderLoop(() => {
-      if (this.disposed || !this.scene) return;
-      const now = performance.now();
-      if (this.isSoftwareGl && now - lastRender < 45) {
-        return;
-      }
-      lastRender = now;
-      const rawDt = (now - lastTime) / 1000;
-      lastTime = now;
-      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    if (this.isSoftwareGl) {
+      const stepSoftwareFrame = () => {
+        if (this.disposed || !this.scene) return;
+        const now = performance.now();
+        const rawDt = (now - lastTime) / 1000;
+        lastTime = now;
+        const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-      this.update(dt);
-      this.scene.render();
-    });
+        this.update(dt);
+        this.scene.render();
+        this.softwareTimerId = setTimeout(stepSoftwareFrame, 140);
+      };
+      stepSoftwareFrame();
+    } else {
+      this.engine.runRenderLoop(() => {
+        if (this.disposed || !this.scene) return;
+        const now = performance.now();
+        const rawDt = (now - lastTime) / 1000;
+        lastTime = now;
+        const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+        this.update(dt);
+        this.scene.render();
+      });
+    }
 
     this.emitHud();
   }
@@ -491,24 +494,35 @@ export class BattlefieldController {
     this.terrainMat?.dispose();
     this.waterMesh?.dispose();
     this.waterMat?.dispose();
-    this.skyDome?.dispose();
-    this.skyMat?.dispose();
-    this.weatherParticles?.dispose();
-    this.vegetationScatter?.dispose();
-    this.vegetationScatter = null;
 
     // Generate heightmap & terrain mesh
     this.heights = generateLevelHeightmap(this.level);
     this.scorchMask = new Float32Array(this.heights.length);
     this.buildTerrainMesh();
-    this.buildWaterAndSky();
+    this.buildWaterPlane();
 
-    // Weather
+    const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
+
+    // Weather & WorldController subsystem coordination (Atmosphere + Weather + Nature)
     this.weather = createWeatherForLevel(this.level, 1);
-    this.applyWeatherToScene();
+    if (this.worldController && this.scene) {
+      this.worldController.attachScene({
+        scene: this.scene,
+        camera: this.camera,
+        sunLight: this.sunLight,
+        hemiLight: this.hemiLight,
+        terrainMat: this.terrainMat,
+        defaultPipeline: this.pipelineHandles.defaultPipeline,
+        baseSunIntensity: this.level.sunIntensity * 1.12,
+        baseHemiIntensity: 0.82,
+        sampleHeight: sampleH,
+        onSurfaceStateChanged: () => this.recomputeTerrainColorsAndNormals(),
+      });
+      this.worldController.syncLevel(this.level, this.weather);
+    }
+    this.recomputeTerrainColorsAndNormals();
 
     // Squads
-    const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
     this.tanks = createTankSquads(this.playerLivery, this.playerUpgrades, sampleH);
     this.activeTankId = this.tanks[0].id;
 
@@ -518,13 +532,24 @@ export class BattlefieldController {
       this.syncTankRig(t, rig);
     }
 
-    // Ground vegetation scatter
-    this.vegetationScatter = buildGroundVegetationScatter(this.level, sampleH, this.scene);
-
-    // Cover & Trees
+    // Cover & Procedural Nature (trees, shrubs, grass, stones)
     this.covers = generateLevelCover(this.level, sampleH);
+    this.worldController?.buildNature({
+      level: this.level,
+      covers: this.covers,
+      sampleHeight: sampleH,
+      sampleNormalY: (x, z) => sampleTerrainNormal(sampleH, x, z).y,
+    });
+    const natureMats = this.worldController?.getNatureMaterials();
     for (const c of this.covers) {
-      const crig = buildCoverRigCustom(c, this.level, this.scene, this.shadowGenerator, this.concreteTex!);
+      const crig = buildCoverRigCustom(
+        c,
+        this.level,
+        this.scene,
+        this.shadowGenerator,
+        this.concreteTex!,
+        natureMats
+      );
       this.coverRigs.set(c.id, crig);
     }
 
@@ -637,11 +662,16 @@ export class BattlefieldController {
         r = 0.54;
         g = 0.52;
         b = 0.5;
-      } else if (this.weather.snowCoverage > 0.35 && this.level.biome !== 'snow') {
-        const s = (this.weather.snowCoverage - 0.35) * 0.6;
-        r = 0.95 + s * 0.1;
-        g = 0.96 + s * 0.12;
-        b = 1.0;
+      } else {
+        const snowCoverage = this.worldController
+          ? this.worldController.getWeatherState().snowCoverage
+          : this.weather.snowCoverage;
+        if (snowCoverage > 0.35 && this.level.biome !== 'snow') {
+          const s = (snowCoverage - 0.35) * 0.6;
+          r = 0.95 + s * 0.1;
+          g = 0.96 + s * 0.12;
+          b = 1.0;
+        }
       }
 
       // Crater blast charring
@@ -663,21 +693,9 @@ export class BattlefieldController {
     this.terrainMesh.updateVerticesData(VertexBuffer.ColorKind, colors);
   }
 
-  private buildWaterAndSky() {
+  private buildWaterPlane() {
     if (!this.scene) return;
     const { width, depth, waterLevel } = this.level;
-
-    this.proceduralSky?.dispose();
-    this.proceduralSky = createProceduralSky(
-      this.scene,
-      this.level.biome,
-      this.weather.type,
-      this.level.skyTopColor,
-      this.level.skyHorizonColor,
-      this.level.fogColor
-    );
-    this.skyDome = this.proceduralSky.skyDome;
-    this.skyMat = this.proceduralSky.skyMat;
 
     // Water mesh
     const wMesh = MeshBuilder.CreateGround(
@@ -715,113 +733,17 @@ export class BattlefieldController {
     this.waterMat = wMat;
   }
 
-  private applyWeatherToScene() {
-    if (!this.scene) return;
+  private applyWeatherToScene(immediate = false) {
+    if (!this.scene || !this.worldController) return;
+    this.worldController.applyGameplayWeather(this.weather, this.level, { immediate });
+  }
 
-    // Dynamic atmospheric fog & lighting scaled by weather
-    const [fr, fg, fb] = this.level.fogColor;
-    const weatherFogBoost =
-      this.weather.type === 'sandstorm'
-        ? 0.0046
-        : this.weather.type === 'blizzard'
-          ? 0.0042
-          : this.weather.type === 'rain'
-            ? 0.0028
-            : 0;
+  public setWeatherPreset(preset: WeatherPresetId, durationSeconds?: number) {
+    this.worldController?.setWeatherPreset(preset, { durationSeconds });
+  }
 
-    this.scene.fogMode = Scene.FOGMODE_EXP2;
-    this.scene.fogColor =
-      this.weather.type === 'sandstorm'
-        ? new Color3(0.84, 0.68, 0.45)
-        : new Color3(fr, fg, fb);
-    this.scene.fogDensity = this.level.fogDensity + weatherFogBoost;
-    this.scene.clearColor = new Color4(
-      this.scene.fogColor.r,
-      this.scene.fogColor.g,
-      this.scene.fogColor.b,
-      1
-    );
-
-    if (this.sunLight) {
-      const [dx, dy, dz] = this.level.sunDirection;
-      this.sunLight.direction = new Vector3(dx, dy, dz).normalize();
-      const [sr, sg, sb] = this.level.sunColor;
-      this.sunLight.diffuse = new Color3(sr, sg, sb);
-      this.sunLight.intensity =
-        this.level.sunIntensity *
-        (this.weather.type === 'clear' ? 1.0 : this.weather.type === 'rain' ? 0.68 : 0.76);
-      this.proceduralSky?.updateSky(this.sunLight.direction, this.weather.type);
-    }
-
-    // Reactive terrain shader parameters (wetness / frost)
-    if (this.terrainMat) {
-      this.terrainMat.roughness = Math.max(0.28, 0.9 - this.weather.wetness * 0.56);
-      this.terrainMat.clearCoat.isEnabled = this.weather.wetness > 0.4;
-      this.terrainMat.clearCoat.intensity = this.weather.wetness * 0.65;
-      this.terrainMat.clearCoat.roughness = 0.22;
-    }
-
-    this.recomputeTerrainColorsAndNormals();
-
-    // Weather particles
-    this.weatherParticles?.dispose();
-    this.weatherParticles = null;
-
-    if (this.weather.type !== 'clear') {
-      const count = this.isSoftwareGl ? 220 : 900;
-      const ps = new ParticleSystem('weather-ps', count, this.scene);
-      const pTex = new DynamicTexture('weather-ptex', 32, this.scene, false);
-      const pctx = pTex.getContext();
-      pctx.clearRect(0, 0, 32, 32);
-      pctx.fillStyle = '#ffffff';
-      if (this.weather.type === 'rain') {
-        pctx.fillRect(14, 2, 3, 28);
-      } else {
-        pctx.beginPath();
-        pctx.arc(16, 16, 9, 0, Math.PI * 2);
-        pctx.fill();
-      }
-      pTex.update();
-      pTex.hasAlpha = true;
-
-      ps.particleTexture = pTex;
-      ps.emitter = new Vector3(0, 42, 0);
-      ps.minEmitBox = new Vector3(-95, 0, -45);
-      ps.maxEmitBox = new Vector3(95, 6, 45);
-
-      if (this.weather.type === 'rain') {
-        ps.color1 = new Color4(0.75, 0.86, 1.0, 0.55);
-        ps.color2 = new Color4(0.65, 0.78, 0.95, 0.35);
-        ps.minSize = 0.35;
-        ps.maxSize = 0.65;
-        ps.direction1 = new Vector3(this.weather.windX * 0.9, -28, this.weather.windZ * 0.5);
-        ps.direction2 = new Vector3(this.weather.windX * 1.1, -34, this.weather.windZ * 0.5);
-      } else if (this.weather.type === 'sandstorm') {
-        ps.color1 = new Color4(0.88, 0.72, 0.45, 0.45);
-        ps.color2 = new Color4(0.76, 0.58, 0.36, 0.25);
-        ps.minSize = 0.55;
-        ps.maxSize = 1.45;
-        ps.emitter = new Vector3(-this.weather.windX * 2.5, 10, 0);
-        ps.minEmitBox = new Vector3(-80, -4, -35);
-        ps.maxEmitBox = new Vector3(80, 18, 35);
-        ps.direction1 = new Vector3(this.weather.windX * 1.8, -1.5, this.weather.windZ);
-        ps.direction2 = new Vector3(this.weather.windX * 2.3, 1.5, this.weather.windZ);
-      } else {
-        // Blizzard
-        ps.color1 = new Color4(0.95, 0.98, 1.0, 0.8);
-        ps.color2 = new Color4(0.84, 0.92, 1.0, 0.5);
-        ps.minSize = 0.35;
-        ps.maxSize = 0.75;
-        ps.direction1 = new Vector3(this.weather.windX * 1.2, -9, this.weather.windZ);
-        ps.direction2 = new Vector3(this.weather.windX * 1.5, -13, this.weather.windZ);
-      }
-
-      ps.minLifeTime = 1.4;
-      ps.maxLifeTime = 2.4;
-      ps.emitRate = count * 0.75;
-      ps.start();
-      this.weatherParticles = ps;
-    }
+  public setTimeOfDay(timeOfDay: TimeOfDayPreset) {
+    this.worldController?.setTimeOfDay(timeOfDay);
   }
 
   public applyGraphicsSettings(next: GraphicsSettings) {
@@ -842,6 +764,7 @@ export class BattlefieldController {
     });
 
     this.graphics = { ...config.resolvedSettings };
+    this.worldController?.setPostPipeline(this.pipelineHandles.defaultPipeline);
 
     if (this.tanks.length > 0) {
       this.emitHud();
@@ -853,7 +776,8 @@ export class BattlefieldController {
     if (!mirror || !this.scene) return;
     const list: Mesh[] = [];
     if (this.terrainMesh) list.push(this.terrainMesh);
-    if (this.skyDome) list.push(this.skyDome);
+    const skyMesh = this.worldController?.getSkyMesh();
+    if (skyMesh) list.push(skyMesh);
     this.tankRigs.forEach((rig) => {
       rig.root.getChildMeshes().forEach((m) => list.push(m as Mesh));
     });
@@ -1022,21 +946,33 @@ export class BattlefieldController {
       if (this.bannerTimer <= 0) this.lastEventBanner = null;
     }
 
+    if (this.phase !== 'paused' && this.phase !== 'gameover') {
+      this.worldController?.update(dt);
+    }
+
+    const windSystem = this.worldController?.getWindSystem();
+    const visualWindX = windSystem ? windSystem.getWindX() : this.weather.windX;
+
     // Animate water waves + bump drift
     if (this.waterMat?.bumpTexture) {
       const tex = this.waterMat.bumpTexture as Texture;
-      tex.uOffset += dt * (0.015 + this.weather.windX * 0.0025);
+      tex.uOffset += dt * (0.015 + visualWindX * 0.0025);
       tex.vOffset += dt * 0.012;
     }
 
-    // Sway trees with dynamic wind speed
+    // Dual-layer wind sway on destructible cover trees
     for (const c of this.covers) {
       if (c.destroyed || c.kind !== 'tree') continue;
       const rig = this.coverRigs.get(c.id);
       if (rig) {
-        const windLean = this.weather.windX * 0.006;
-        const gust = Math.sin(this.elapsedTime * 2.1 + rig.swayPhase) * (0.02 + Math.abs(this.weather.windX) * 0.003);
-        rig.root.rotation.z = -(windLean + gust);
+        const trunkTilt = windSystem
+          ? windSystem.getTreeSwayAngle(rig.swayPhase, 0.72)
+          : -(visualWindX * 0.005);
+        rig.root.rotation.z = trunkTilt;
+        if (rig.crownNode && windSystem) {
+          rig.crownNode.rotation.z = windSystem.getTreeSwayAngle(rig.swayPhase + 0.6, 0.45);
+          rig.crownNode.rotation.x = windSystem.getFoliageFlutter(rig.swayPhase);
+        }
       }
     }
 
@@ -1442,6 +1378,12 @@ export class BattlefieldController {
       if (mod > 0) {
         this.cratersCarved++;
         this.recomputeTerrainColorsAndNormals();
+        this.worldController?.notifyTerrainCrater(
+          pos.x,
+          pos.z,
+          spec.craterRadius,
+          (x, z) => sampleHeightFromGrid(this.heights, this.level, x, z)
+        );
       }
     }
 
@@ -1924,6 +1866,10 @@ export class BattlefieldController {
   public dispose() {
     this.disposed = true;
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    if (this.softwareTimerId !== null) {
+      clearTimeout(this.softwareTimerId);
+      this.softwareTimerId = null;
+    }
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
@@ -1941,17 +1887,12 @@ export class BattlefieldController {
     this.armorTex?.dispose();
     this.concreteTex?.dispose();
     this.terrainNormalTex?.dispose();
-    this.weatherParticles?.dispose();
+    this.worldController?.dispose();
+    this.worldController = null;
     this.terrainMesh?.dispose();
     this.terrainMat?.dispose();
     this.waterMesh?.dispose();
     this.waterMat?.dispose();
-    this.skyDome?.dispose();
-    this.skyMat?.dispose();
-    this.proceduralSky?.dispose();
-    this.proceduralSky = null;
-    this.vegetationScatter?.dispose();
-    this.vegetationScatter = null;
     this.scene?.dispose();
     this.engine?.dispose();
   }

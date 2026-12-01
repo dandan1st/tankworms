@@ -171,6 +171,44 @@ class SoundEngine {
     osc.stop(now + 0.065);
   }
 
+  public playThunder(intensity = 0.85, distanceNorm = 0.4) {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const dist = Math.max(0, Math.min(1, distanceNorm));
+    const dur = 1.6 + dist * 1.4;
+    const vol = Math.min(0.42, (0.28 - dist * 0.14) * Math.max(0.3, intensity));
+
+    // Filtered low rumble noise with secondary roll
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const t = i / bufferSize;
+      const crack = t < 0.08 ? Math.exp(-t * 30) * (1 - dist * 0.7) : 0;
+      const roll = Math.sin(t * Math.PI) * Math.exp(-t * 1.8) * (0.7 + 0.3 * Math.sin(t * 19));
+      data[i] = (Math.random() * 2 - 1) * (crack + roll);
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    const startCutoff = 950 - dist * 600;
+    filter.frequency.setValueAtTime(Math.max(220, startCutoff), now);
+    filter.frequency.exponentialRampToValueAtTime(75, now + dur);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
+  }
+
   public playVictoryFanfare(win: boolean) {
     const ctx = this.ensureCtx();
     if (!ctx) return;
