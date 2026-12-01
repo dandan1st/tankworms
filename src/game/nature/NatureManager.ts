@@ -5,6 +5,7 @@ import {
   Scene,
   Vector3,
 } from '@babylonjs/core';
+import type { VegetationReactionState } from '../environment/VegetationReactions';
 import type { CoverObject, LevelConfig } from '../types';
 import type { WorldConfig, WorldQualityTier } from '../world/WorldConfig';
 import type { BiomeKind, WorldWeatherState } from '../world/WorldState';
@@ -403,11 +404,12 @@ export class NatureManager {
     this.grassSystem = new GrassSystem(scene, level, config, this.materials, placements);
   }
 
-  public applyWeather(weather: WorldWeatherState): void {
-    const palette = this.materials.applyWeather(this.level.biome, weather);
+  public applyWeather(weather: WorldWeatherState, reaction?: VegetationReactionState): void {
+    const palette = this.materials.applyWeather(this.level.biome, weather, reaction);
     this.grassSystem?.updatePaletteColors(palette);
 
-    const showSnow = weather.snowCoverage > 0.38 || this.level.biome === 'snow';
+    const snowAmount = reaction ? reaction.branchSnowLoad : weather.snowCoverage;
+    const showSnow = snowAmount > 0.28 || this.level.biome === 'snow';
     for (const batch of this.treeBatches) {
       if (batch.template.snowMesh) {
         batch.template.snowMesh.setEnabled(showSnow);
@@ -424,8 +426,14 @@ export class NatureManager {
     this.grassSystem?.carveRadius(cx, cz, radius, sampleHeight);
   }
 
-  public update(wind: WindSample, camX: number, camZ: number, dt: number): void {
-    this.grassSystem?.update(wind, camX, camZ, dt);
+  public update(
+    wind: WindSample,
+    camX: number,
+    camZ: number,
+    dt: number,
+    grassScaleFactor = 1.0
+  ): void {
+    this.grassSystem?.update(wind, camX, camZ, dt, grassScaleFactor);
 
     // Subtle wind-responsive foliage sway on tree crowns
     const swayInterval = this.qualityTier === 'low' ? 0.12 : 0.045;
@@ -471,6 +479,15 @@ export class NatureManager {
 
   public getMaterials(): NatureMaterials {
     return this.materials;
+  }
+
+  public getReflectionMeshes(): Mesh[] {
+    const meshes: Mesh[] = [];
+    for (const batch of this.treeBatches) {
+      meshes.push(batch.template.trunkMesh);
+      if (batch.template.crownMesh) meshes.push(batch.template.crownMesh);
+    }
+    return meshes;
   }
 
   public dispose(): void {

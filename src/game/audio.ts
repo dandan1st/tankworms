@@ -2,7 +2,9 @@ import type { AmmoType } from './types';
 
 class SoundEngine {
   private ctx: AudioContext | null = null;
+  private masterGain: GainNode | null = null;
   public muted = false;
+  public masterVolume = 1.0; // 0.0 .. 1.0
 
   private ensureCtx(): AudioContext | null {
     if (this.muted) return null;
@@ -11,9 +13,15 @@ class SoundEngine {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AC) return null;
       this.ctx = new AC();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = this.masterVolume;
+      this.masterGain.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
       void this.ctx.resume();
+    }
+    if (this.masterGain) {
+      this.masterGain.gain.setValueAtTime(this.masterVolume, this.ctx.currentTime);
     }
     return this.ctx;
   }
@@ -169,6 +177,40 @@ class SoundEngine {
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + 0.065);
+  }
+
+  public playLightning(distanceNorm = 0.4) {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const dist = Math.max(0, Math.min(1, distanceNorm));
+    const dur = 0.4 + dist * 0.3;
+
+    // High-voltage snap / crack before the deep thunder roll
+    const bufferSize = Math.floor(ctx.sampleRate * dur);
+    const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufferSize; i++) {
+      const t = i / bufferSize;
+      const crack = Math.exp(-t * 22) * (Math.random() * 2 - 1);
+      data[i] = crack;
+    }
+
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.setValueAtTime(1800, now);
+
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.22 * (1 - dist * 0.5), now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+    noise.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    noise.start(now);
   }
 
   public playThunder(intensity = 0.85, distanceNorm = 0.4) {

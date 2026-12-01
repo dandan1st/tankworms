@@ -1,3 +1,7 @@
+import type { TimeOfDayPreset } from './atmosphere/SunSystem';
+import type { EnvironmentHudSnapshot } from './environment/WeatherEnvironmentInteraction';
+import type { WeatherPresetId } from './world/WorldState';
+
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
 export type AmmoType = 'he' | 'ap' | 'cluster' | 'smoke' | 'airstrike';
@@ -173,6 +177,9 @@ export interface HudSnapshot {
   stats: MatchStats | null;
   resolvedGraphics?: GraphicsSettings;
   engineError?: string | null;
+  timeOfDay?: TimeOfDayPreset;
+  weatherPreset?: WeatherPresetId;
+  environment?: EnvironmentHudSnapshot | null;
 }
 
 export const AMMO_SPECS: Record<AmmoType, AmmoSpec> = {

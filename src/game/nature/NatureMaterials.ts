@@ -5,6 +5,7 @@ import {
   Scene,
   Texture,
 } from '@babylonjs/core';
+import type { VegetationReactionState } from '../environment/VegetationReactions';
 import type { BiomeKind, RgbTuple, WorldWeatherState } from '../world/WorldState';
 
 export interface SeasonalNaturePalette {
@@ -38,10 +39,11 @@ function lerp3(a: RgbTuple, b: RgbTuple, t: number): RgbTuple {
  */
 export function computeSeasonalNaturePalette(
   biome: BiomeKind,
-  weather: WorldWeatherState
+  weather: WorldWeatherState,
+  reaction?: VegetationReactionState
 ): SeasonalNaturePalette {
-  const wet = clamp01(weather.groundWetness);
-  const snow = clamp01(weather.snowCoverage);
+  const wet = clamp01(reaction ? reaction.foliageWetness : weather.groundWetness);
+  const snow = clamp01(reaction ? reaction.branchSnowLoad : weather.snowCoverage);
 
   // Base biome tones
   let conifer: RgbTuple =
@@ -114,6 +116,33 @@ export function computeSeasonalNaturePalette(
     shrub = lerp3(shrub, [0.28, 0.35, 0.33], 0.45);
   }
 
+  // Continuous seasonal & drought blending when VegetationReactionState is active
+  if (reaction) {
+    if (reaction.springRegrowth > 0.05) {
+      const sp = reaction.springRegrowth;
+      deciduous = lerp3(deciduous, [0.28, 0.56, 0.24], sp * 0.55);
+      shrub = lerp3(shrub, [0.3, 0.54, 0.25], sp * 0.45);
+      grassTip = lerp3(grassTip, [0.44, 0.68, 0.28], sp * 0.5);
+    }
+    if (reaction.autumnProgress > 0.05) {
+      const au = reaction.autumnProgress;
+      deciduous = lerp3(deciduous, [0.68, 0.36, 0.14], au * 0.88);
+      shrub = lerp3(shrub, [0.56, 0.38, 0.18], au * 0.78);
+      grassBase = lerp3(grassBase, [0.34, 0.31, 0.16], au * 0.72);
+      grassTip = lerp3(grassTip, [0.64, 0.5, 0.24], au * 0.75);
+    }
+    if (reaction.soilDryness > 0.1 && biome !== 'snow') {
+      const dr = reaction.soilDryness;
+      grassBase = lerp3(grassBase, [0.46, 0.38, 0.22], dr * 0.65);
+      grassTip = lerp3(grassTip, [0.72, 0.58, 0.34], dr * 0.7);
+      shrub = lerp3(shrub, [0.48, 0.44, 0.27], dr * 0.42);
+    }
+    if (reaction.winterDormancy > 0.05) {
+      const wi = reaction.winterDormancy;
+      deciduous = lerp3(deciduous, [0.38, 0.36, 0.32], wi * 0.52);
+    }
+  }
+
   // Snow frosting across vegetation & stones
   if (snow > 0.05) {
     conifer = lerp3(conifer, [0.36, 0.48, 0.48], snow * 0.42);
@@ -124,8 +153,11 @@ export function computeSeasonalNaturePalette(
     stone = lerp3(stone, [0.78, 0.84, 0.9], snow * 0.55);
   }
 
-  // Wetness darkens bark & stone slightly and lowers roughness for realistic rain sheen
+  // Wetness darkens foliage, bark & stone slightly and lowers roughness for realistic rain sheen
   if (wet > 0.05) {
+    const leafWet = 1 - wet * 0.16;
+    conifer = [conifer[0] * leafWet, conifer[1] * leafWet, conifer[2] * leafWet];
+    deciduous = [deciduous[0] * leafWet, deciduous[1] * leafWet, deciduous[2] * leafWet];
     const barkWet = 1 - wet * 0.26;
     bark = [bark[0] * barkWet, bark[1] * barkWet, bark[2] * barkWet];
     const stoneWet = 1 - wet * 0.2;
@@ -266,8 +298,13 @@ export class NatureMaterials {
     this.applyWeather(biome, weather);
   }
 
-  public applyWeather(biome: BiomeKind, weather: WorldWeatherState): SeasonalNaturePalette {
-    const p = computeSeasonalNaturePalette(biome, weather);
+  public applyWeather(
+    biome: BiomeKind,
+    weather: WorldWeatherState,
+    reaction?: VegetationReactionState
+  ): SeasonalNaturePalette {
+    const p = computeSeasonalNaturePalette(biome, weather, reaction);
+    const wet = clamp01(reaction ? reaction.foliageWetness : weather.groundWetness);
 
     this.barkMat.albedoColor = new Color3(p.bark[0], p.bark[1], p.bark[2]);
     this.barkMat.roughness = p.barkRoughness;
@@ -297,7 +334,7 @@ export class NatureMaterials {
     this.stoneMat.roughness = p.stoneRoughness;
 
     this.grassMat.albedoColor = new Color3(p.grassTip[0], p.grassTip[1], p.grassTip[2]);
-    this.grassMat.roughness = Math.max(0.48, 0.9 - weather.groundWetness * 0.35);
+    this.grassMat.roughness = Math.max(0.42, 0.9 - wet * 0.4);
 
     return p;
   }

@@ -1,4 +1,5 @@
 import {
+  BaseTexture,
   DefaultRenderingPipeline,
   DirectionalLight,
   HemisphericLight,
@@ -10,6 +11,17 @@ import {
 import { SkyManager } from '../atmosphere/SkyManager';
 import type { TimeOfDayPreset } from '../atmosphere/SunSystem';
 import { soundEngine } from '../audio';
+import { environmentAudio } from '../audio/EnvironmentAudio';
+import { EnvironmentQualityManager } from '../performance/EnvironmentQuality';
+import { EnvironmentLODManager } from '../performance/EnvironmentLOD';
+import type {
+  WeatherOverrideParams,
+  WeatherReactionSettings,
+} from '../environment/SurfaceStateManager';
+import {
+  WeatherEnvironmentInteraction,
+  type EnvironmentHudSnapshot,
+} from '../environment/WeatherEnvironmentInteraction';
 import { NatureManager } from '../nature/NatureManager';
 import type { NatureMaterials } from '../nature/NatureMaterials';
 import type { CoverObject, LevelConfig, WeatherState } from '../types';
@@ -25,6 +37,7 @@ import { createWorldConfig, type WorldConfig } from './WorldConfig';
 import { WorldEventBus } from './WorldEvents';
 import {
   createInitialWorldState,
+  type RgbTuple,
   type WeatherPresetId,
   type WorldState,
   type WorldWeatherState,
@@ -40,6 +53,7 @@ export interface WorldSceneBindings {
   baseSunIntensity: number;
   baseHemiIntensity: number;
   sampleHeight?: (x: number, z: number) => number;
+  sampleNormalY?: (x: number, z: number) => number;
   onSurfaceStateChanged?: (weather: WorldWeatherState) => void;
 }
 
@@ -57,12 +71,10 @@ export class WorldController {
   private fogSystem: FogSystem | null = null;
   private weatherParticles: WeatherParticles | null = null;
   private natureManager: NatureManager | null = null;
+  private envInteraction: WeatherEnvironmentInteraction | null = null;
 
-  private lastSurfaceWetness = -1;
-  private lastSurfaceSnow = -1;
-  private lastNaturePreset: WeatherPresetId | null = null;
-  private lastNatureWetness = -1;
-  private lastNatureSnow = -1;
+  private qualityManager: EnvironmentQualityManager;
+  private lodManager: EnvironmentLODManager;
   private disposed = false;
 
   constructor(
@@ -71,6 +83,8 @@ export class WorldController {
     configOverrides: Partial<WorldConfig> = {}
   ) {
     this.config = createWorldConfig(isSoftwareRenderer, configOverrides);
+    this.qualityManager = new EnvironmentQualityManager(this.config);
+    this.lodManager = new EnvironmentLODManager();
     this.events = new WorldEventBus();
     this.windSystem = new WindSystem();
 
@@ -104,9 +118,11 @@ export class WorldController {
       ...overrides,
     });
     this.weatherManager.setDefaultTransitionDuration(this.config.defaultTransitionDurationSeconds);
+    this.qualityManager.updateConfig(this.config);
     this.skyManager?.applyQualityConfig(this.config);
     this.fogSystem?.applyQualityConfig(this.config);
     this.weatherParticles?.applyQualityConfig(this.config);
+    this.envInteraction?.applyQualityConfig(this.config);
     this.events.emit('config:changed', { config: this.getConfig() });
   }
 
@@ -142,15 +158,40 @@ export class WorldController {
     return this.natureManager?.getMaterials();
   }
 
+  public getWaterMesh(): Mesh | null {
+    return this.envInteraction?.getWaterMesh() ?? null;
+  }
+
+  public getWaterMaterial(): PBRMaterial | null {
+    return this.envInteraction?.getWaterMaterial() ?? null;
+  }
+
+  public getIceMesh(): Mesh | null {
+    return this.envInteraction?.getIceMesh() ?? null;
+  }
+
+  public getPuddleMesh(): Mesh | null {
+    return this.envInteraction?.getPuddleMesh() ?? null;
+  }
+
+  public setWaterReflectionTexture(tex: BaseTexture | null): void {
+    this.envInteraction?.setReflectionTexture(tex);
+  }
+
   public getState(): WorldState {
     return {
       ...this.state,
-      weather: this.weatherManager.getCurrentWeather(),
+      weather: this.getWeatherState(),
     };
   }
 
   public getWeatherState(): WorldWeatherState {
-    return this.weatherManager.getCurrentWeather();
+    const base = this.weatherManager.getCurrentWeather();
+    return this.envInteraction ? this.envInteraction.getEffectiveWeather(base) : base;
+  }
+
+  public getTimeOfDay(): TimeOfDayPreset {
+    return this.skyManager?.getTimeOfDay() ?? 'daytime';
   }
 
   public setTimeOfDay(timeOfDay: TimeOfDayPreset): void {
@@ -166,13 +207,74 @@ export class WorldController {
     this.skyManager?.setPipeline(pipeline);
   }
 
+  public getEnvironmentSnapshot(): EnvironmentHudSnapshot | null {
+    return this.envInteraction?.getSnapshot() ?? null;
+  }
+
+  public updateEnvironmentSettings(next: Partial<WeatherReactionSettings>): void {
+    if (!this.envInteraction) return;
+    this.envInteraction.updateSettings(next);
+    this.events.emit('environment:settingsChanged', {
+      reactionIntensity: this.envInteraction.getSettings().reactionIntensity,
+    });
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.016, true);
+  }
+
+  public updateEnvironmentOverrides(next: Partial<WeatherOverrideParams>): void {
+    if (!this.envInteraction) return;
+    this.envInteraction.updateOverrides(next, this.weatherManager.getCurrentWeather());
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.016, true);
+  }
+
+  public fastForwardEnvironment(seconds = 18): void {
+    if (!this.envInteraction) return;
+    const steps = Math.max(1, Math.round(seconds / 0.5));
+    for (let i = 0; i < steps; i++) {
+      const res = this.weatherManager.update(0.5);
+      this.state.weather = res.state;
+      this.state.targetPreset = this.weatherManager.getTargetPreset();
+      this.state.isTransitioning = this.weatherManager.isTransitioning();
+      this.state.transitionProgress = this.weatherManager.getTransitionProgress();
+      this.envInteraction.fastForward(res.state, 0.5);
+    }
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.016, true);
+  }
+
+  public resetEnvironmentState(): void {
+    if (!this.envInteraction) return;
+    this.envInteraction.resetSurfaceState(this.weatherManager.getCurrentWeather());
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.016, true);
+  }
+
+  public computeTerrainVertexColor(params: {
+    height: number;
+    normalX: number;
+    normalY: number;
+    normalZ: number;
+    x: number;
+    z: number;
+    scorch: number;
+  }): RgbTuple {
+    if (this.envInteraction) {
+      return this.envInteraction.computeTerrainVertexColor(params);
+    }
+    const waterLevel = this.currentLevel?.waterLevel ?? -2.6;
+    if (params.height < waterLevel + 0.85) return [0.58, 0.52, 0.42];
+    if (params.normalY < 0.78) return [0.54, 0.52, 0.5];
+    if (params.scorch > 0.01) {
+      const k = Math.min(1, params.scorch);
+      return [0.96 * (1 - k) + 0.16 * k, 0.96 * (1 - k) + 0.14 * k, 0.96 * (1 - k) + 0.13 * k];
+    }
+    return [0.96, 0.96, 0.96];
+  }
+
   public attachScene(bindings: WorldSceneBindings): void {
     this.sceneBindings = bindings;
-    this.lastSurfaceWetness = -1;
-    this.lastSurfaceSnow = -1;
 
     const level = this.currentLevel;
     const biome = level ? level.biome : this.state.biome;
+    const sampleH = bindings.sampleHeight ?? (() => 0);
+    const sampleNY = bindings.sampleNormalY ?? (() => 1);
 
     if (!this.skyManager) {
       this.skyManager = new SkyManager({
@@ -203,19 +305,34 @@ export class WorldController {
         level?.width ?? 220,
         level?.depth ?? 110,
         level?.waterLevel ?? -2.6,
-        bindings.sampleHeight
+        sampleH
       );
     } else if (level) {
-      this.fogSystem.setLevelBounds(
-        level.width,
-        level.depth,
-        level.waterLevel,
-        bindings.sampleHeight
-      );
+      this.fogSystem.setLevelBounds(level.width, level.depth, level.waterLevel, sampleH);
     }
 
     if (!this.weatherParticles) {
       this.weatherParticles = new WeatherParticles(bindings.scene, this.config);
+    }
+
+    if (level) {
+      if (!this.envInteraction) {
+        this.envInteraction = new WeatherEnvironmentInteraction({
+          scene: bindings.scene,
+          level,
+          config: this.config,
+          initialWeather: this.weatherManager.getCurrentWeather(),
+          sampleHeight: sampleH,
+          sampleNormalY: sampleNY,
+        });
+      } else {
+        this.envInteraction.rebuildForLevel({
+          level,
+          initialWeather: this.weatherManager.getCurrentWeather(),
+          sampleHeight: sampleH,
+          sampleNormalY: sampleNY,
+        });
+      }
     }
 
     this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.001, true);
@@ -229,7 +346,7 @@ export class WorldController {
   }): void {
     if (!this.sceneBindings) return;
     this.natureManager?.dispose();
-    const weather = this.weatherManager.getCurrentWeather();
+    const weather = this.getWeatherState();
     this.natureManager = new NatureManager({
       scene: this.sceneBindings.scene,
       level: params.level,
@@ -239,9 +356,6 @@ export class WorldController {
       sampleHeight: params.sampleHeight,
       sampleNormalY: params.sampleNormalY,
     });
-    this.lastNaturePreset = weather.preset;
-    this.lastNatureWetness = weather.groundWetness;
-    this.lastNatureSnow = weather.snowCoverage;
   }
 
   public notifyTerrainCrater(
@@ -251,6 +365,11 @@ export class WorldController {
     sampleHeight: (x: number, z: number) => number
   ): void {
     this.natureManager?.notifyCrater(cx, cz, radius, sampleHeight);
+    this.envInteraction?.notifyTerrainCrater(cx, cz, radius, sampleHeight);
+  }
+
+  public notifyWaterImpact(x: number, z: number, radius = 6.5): void {
+    this.envInteraction?.notifyWaterImpact(x, z, radius);
   }
 
   public syncLevel(level: LevelConfig, gameplayWeather?: WeatherState): void {
@@ -270,22 +389,24 @@ export class WorldController {
       mapPresetToGameplayWeatherType(weather.preset, weather.precipitationType);
 
     if (this.sceneBindings) {
+      const sampleH = this.sceneBindings.sampleHeight ?? (() => 0);
+      const sampleNY = this.sceneBindings.sampleNormalY ?? (() => 1);
       this.skyManager?.setLevelLighting(
         level.biome,
         level.sunDirection,
         this.sceneBindings.baseSunIntensity,
         this.sceneBindings.baseHemiIntensity
       );
-      this.fogSystem?.setLevelBounds(
-        level.width,
-        level.depth,
-        level.waterLevel,
-        this.sceneBindings.sampleHeight
-      );
+      this.fogSystem?.setLevelBounds(level.width, level.depth, level.waterLevel, sampleH);
+      if (this.envInteraction) {
+        this.envInteraction.rebuildForLevel({
+          level,
+          initialWeather: weather,
+          sampleHeight: sampleH,
+          sampleNormalY: sampleNY,
+        });
+      }
     }
-
-    this.lastSurfaceWetness = weather.groundWetness;
-    this.lastSurfaceSnow = weather.snowCoverage;
 
     this.events.emit('biome:changed', { levelId: level.id, biome: level.biome });
     this.applyContinuousSubsystems(weather, 0.001, true);
@@ -356,31 +477,61 @@ export class WorldController {
   }
 
   private applyContinuousSubsystems(
-    weather: WorldWeatherState,
+    baseWeather: WorldWeatherState,
     dt: number,
-    weatherChanged: boolean
+    _weatherChanged: boolean
   ): void {
     const bindings = this.sceneBindings;
     if (!bindings) return;
 
-    const wind = this.windSystem.update(weather, dt);
+    const effectiveWeather = this.envInteraction
+      ? this.envInteraction.getEffectiveWeather(baseWeather)
+      : baseWeather;
+    const wind = this.windSystem.update(effectiveWeather, dt);
     const camPos = bindings.camera?.position;
     const focusX = camPos ? camPos.x : 0;
     const focusZ = camPos ? camPos.z + 38 : 0;
+    const sampleH = bindings.sampleHeight ?? (() => 0);
 
-    // 1. Weather Particles + Storm Lightning / Delayed Thunder
+    // 1. Unified Weather-Environment Interaction (Water, Ice, Ground, Puddles, Vegetation, Seasonal)
+    if (this.envInteraction) {
+      this.envInteraction.update({
+        baseWeather,
+        wind,
+        terrainMat: bindings.terrainMat,
+        natureManager: this.natureManager,
+        sampleHeight: sampleH,
+        focusX,
+        focusZ,
+        dt,
+        onTerrainColorsNeedRefresh: () => bindings.onSurfaceStateChanged?.(effectiveWeather),
+      });
+    } else if (this.natureManager) {
+      this.natureManager.update(wind, focusX, focusZ, dt);
+    }
+
+    // Update environmental ambience audio & LOD culling
+    environmentAudio.start();
+    environmentAudio.update(effectiveWeather, soundEngine.muted);
+    if (bindings.camera) {
+      this.lodManager.update(bindings.camera.position);
+    }
+
+    // 2. Weather Particles + Storm Lightning / Delayed Thunder
     let lightningFlash = 0;
     if (this.weatherParticles) {
       lightningFlash = this.weatherParticles.update({
-        weather,
+        weather: effectiveWeather,
         wind,
         focusX,
         focusZ,
-        sampleGroundY: (x, z) => (bindings.sampleHeight ? bindings.sampleHeight(x, z) : 0),
+        sampleGroundY: sampleH,
         waterLevel: this.currentLevel?.waterLevel ?? -2.6,
         dt,
         enableLightning: this.config.enableLightning,
         onLightning: (info) => {
+          const distNorm = Math.min(1, Math.max(0, (info.distanceMeters - 200) / 900));
+          soundEngine.playLightning(distNorm);
           this.events.emit('weather:lightning', info);
         },
         onThunder: (info) => {
@@ -391,60 +542,22 @@ export class WorldController {
       });
     }
 
-    // 2. Sky, Sun, Clouds & Atmospheric Lighting
+    // 3. Sky, Sun, Clouds & Atmospheric Lighting
     const sunProfile =
-      this.skyManager?.update(weather, wind.x, wind.z, dt, lightningFlash) ?? null;
+      this.skyManager?.update(effectiveWeather, wind.x, wind.z, dt, lightningFlash) ?? null;
 
-    // 3. Atmospheric Distance Fog & Ground Mist
+    // 4. Atmospheric Distance Fog & Ground Mist
     const timeOfDay = this.skyManager?.getTimeOfDay() ?? 'daytime';
-    this.fogSystem?.update(weather, wind, sunProfile, timeOfDay, dt);
-
-    // 4. Procedural Nature Wind Sway & Seasonal Material Updates
-    if (this.natureManager) {
-      this.natureManager.update(wind, focusX, focusZ, dt);
-
-      const natureDelta =
-        weather.preset !== this.lastNaturePreset ||
-        Math.abs(weather.groundWetness - this.lastNatureWetness) >=
-          this.config.terrainColorRefreshThreshold ||
-        Math.abs(weather.snowCoverage - this.lastNatureSnow) >=
-          this.config.terrainColorRefreshThreshold;
-
-      if (natureDelta) {
-        this.natureManager.applyWeather(weather);
-        this.lastNaturePreset = weather.preset;
-        this.lastNatureWetness = weather.groundWetness;
-        this.lastNatureSnow = weather.snowCoverage;
-      }
-    }
-
-    // 5. Terrain PBR Surface Wetness / ClearCoat + Snow Surface Refresh
-    if (weatherChanged) {
-      if (bindings.terrainMat) {
-        bindings.terrainMat.roughness = Math.max(0.28, 0.9 - weather.groundWetness * 0.56);
-        bindings.terrainMat.clearCoat.isEnabled = weather.groundWetness > 0.4;
-        bindings.terrainMat.clearCoat.intensity = weather.groundWetness * 0.65;
-        bindings.terrainMat.clearCoat.roughness = 0.22;
-      }
-
-      const wetnessDelta = Math.abs(weather.groundWetness - this.lastSurfaceWetness);
-      const snowDelta = Math.abs(weather.snowCoverage - this.lastSurfaceSnow);
-      if (
-        this.lastSurfaceWetness < 0 ||
-        wetnessDelta >= this.config.terrainColorRefreshThreshold ||
-        snowDelta >= this.config.terrainColorRefreshThreshold ||
-        !this.state.isTransitioning
-      ) {
-        this.lastSurfaceWetness = weather.groundWetness;
-        this.lastSurfaceSnow = weather.snowCoverage;
-        bindings.onSurfaceStateChanged?.(weather);
-      }
-    }
+    this.fogSystem?.update(effectiveWeather, wind, sunProfile, timeOfDay, dt);
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    environmentAudio.stop();
+    this.lodManager.dispose();
+    this.envInteraction?.dispose();
+    this.envInteraction = null;
     this.natureManager?.dispose();
     this.natureManager = null;
     this.weatherParticles?.dispose();

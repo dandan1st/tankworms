@@ -1,3 +1,5 @@
+import { Volume2, VolumeX } from 'lucide-react';
+import { soundEngine } from '../game/audio';
 import type { GraphicsSettings, MatchStats } from '../game/types';
 
 interface PauseModalProps {
@@ -32,7 +34,7 @@ export function PauseModal({
       aria-modal="true"
       aria-labelledby="pause-heading"
     >
-      <div className="w-full max-w-lg bg-stone-900 border border-white/15 rounded-lg p-6 text-stone-100 shadow-2xl">
+      <div className="w-full max-w-lg bg-stone-900 border border-white/15 rounded-lg p-6 text-stone-100 shadow-2xl space-y-5">
         <div className="flex items-center justify-between pb-3 border-b border-white/10">
           <h2 id="pause-heading" className="font-display-tactical text-2xl font-bold uppercase tracking-wide">
             Battlefield Paused
@@ -42,9 +44,61 @@ export function PauseModal({
           </span>
         </div>
 
-        <div className="mt-4 space-y-2.5">
+        {/* Audio Option Menu */}
+        <div className="space-y-3 bg-stone-950/80 border border-white/10 rounded-md p-3.5">
+          <div className="text-xs font-semibold text-amber-400 uppercase tracking-wider flex items-center gap-2">
+            <Volume2 className="w-4 h-4" />
+            <span>Audio &amp; Ambience Options</span>
+          </div>
+
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-xs font-medium text-stone-200">Master Ambience &amp; FX Mute</div>
+              <div className="text-[11px] text-stone-400">Silence all sound effects and weather loops</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                soundEngine.muted = !soundEngine.muted;
+              }}
+              className={`px-3 py-1.5 text-xs rounded border font-semibold cursor-pointer ${
+                soundEngine.muted
+                  ? 'bg-rose-500/20 border-rose-500/50 text-rose-300'
+                  : 'bg-stone-800 border-white/20 text-stone-200'
+              }`}
+            >
+              {soundEngine.muted ? 'Muted' : 'Enabled'}
+            </button>
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between text-xs mb-1">
+              <label htmlFor="master-volume-slider" className="text-stone-300">
+                Master Volume
+              </label>
+              <span className="font-mono-telemetry font-semibold text-amber-400">
+                {Math.round(soundEngine.masterVolume * 100)}%
+              </span>
+            </div>
+            <input
+              id="master-volume-slider"
+              type="range"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(soundEngine.masterVolume * 100)}
+              onChange={(e) => {
+                soundEngine.masterVolume = Number(e.target.value) / 100;
+              }}
+              className="w-full artillery-slider"
+            />
+          </div>
+        </div>
+
+        {/* Graphics Toggles */}
+        <div className="space-y-2.5">
           <div className="text-xs font-semibold text-stone-300 uppercase tracking-wider">
-            Graphics & Post-Processing Pipeline
+            Graphics &amp; Post-Processing Pipeline
           </div>
           {toggles.map((item) => (
             <label
@@ -67,7 +121,7 @@ export function PauseModal({
           ))}
         </div>
 
-        <div className="grid grid-cols-3 gap-2.5 mt-6">
+        <div className="grid grid-cols-3 gap-2.5 pt-2">
           <button
             type="button"
             onClick={onResume}

@@ -193,6 +193,20 @@ export default function App() {
           onFire={() => controllerRef.current?.fireCurrentTank()}
           onToggleMute={() => controllerRef.current?.toggleMute()}
           onPause={() => controllerRef.current?.setPhase('paused')}
+          onSetWeatherPreset={(preset, duration) =>
+            controllerRef.current?.setWeatherPreset(preset, duration)
+          }
+          onSetTimeOfDay={(tod) => controllerRef.current?.setTimeOfDay(tod)}
+          onUpdateEnvironmentSettings={(next) =>
+            controllerRef.current?.updateEnvironmentSettings(next)
+          }
+          onUpdateEnvironmentOverrides={(next) =>
+            controllerRef.current?.updateEnvironmentOverrides(next)
+          }
+          onFastForwardEnvironment={(sec) =>
+            controllerRef.current?.fastForwardEnvironment(sec)
+          }
+          onResetEnvironmentState={() => controllerRef.current?.resetEnvironmentState()}
         />
       )}
 

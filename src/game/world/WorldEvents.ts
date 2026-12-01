@@ -35,6 +35,9 @@ export interface WorldEventMap {
   'atmosphere:timeOfDayChanged': {
     timeOfDay: 'sunrise' | 'daytime' | 'sunset' | 'overcast';
   };
+  'environment:settingsChanged': {
+    reactionIntensity: number;
+  };
   'world:disposed': Record<string, never>;
 }
 

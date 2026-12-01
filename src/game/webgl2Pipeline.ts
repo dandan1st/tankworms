@@ -169,7 +169,7 @@ export function resolveWebGL2RenderConfig(
   caps: WebGL2Capabilities
 ): WebGL2RenderConfig {
   const isSw = caps.isSoftwareRenderer;
-  const hardwareScalingLevel = isSw ? 1 : 1 / Math.max(0.5, Math.min(1.0, requested.renderScale));
+  const hardwareScalingLevel = isSw ? 1.5 : 1 / Math.max(0.5, Math.min(1.0, requested.renderScale));
   const shadowMapSize = isSw ? 512 : Math.min(2048, caps.maxTextureSize);
 
   const canPostProcess = !isSw;

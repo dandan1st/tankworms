@@ -1,5 +1,13 @@
-import { Volume2, VolumeX, Pause, Crosshair } from 'lucide-react';
+import { useState } from 'react';
+import { Volume2, VolumeX, Pause, Crosshair, CloudSun } from 'lucide-react';
+import type { TimeOfDayPreset } from '../game/atmosphere/SunSystem';
+import type {
+  WeatherOverrideParams,
+  WeatherReactionSettings,
+} from '../game/environment/SurfaceStateManager';
 import { AMMO_SPECS, type AmmoType, type CameraMode, type HudSnapshot, type LevelConfig } from '../game/types';
+import type { WeatherPresetId } from '../game/world/WorldState';
+import { WorldWeatherEditor } from './WorldWeatherEditor';
 
 interface BattleHudProps {
   hud: HudSnapshot;
@@ -11,6 +19,12 @@ interface BattleHudProps {
   onFire: () => void;
   onToggleMute: () => void;
   onPause: () => void;
+  onSetWeatherPreset: (preset: WeatherPresetId, durationSeconds?: number) => void;
+  onSetTimeOfDay: (timeOfDay: TimeOfDayPreset) => void;
+  onUpdateEnvironmentSettings: (next: Partial<WeatherReactionSettings>) => void;
+  onUpdateEnvironmentOverrides: (next: Partial<WeatherOverrideParams>) => void;
+  onFastForwardEnvironment: (seconds?: number) => void;
+  onResetEnvironmentState: () => void;
 }
 
 const AMMO_ORDER: AmmoType[] = ['he', 'ap', 'cluster', 'smoke', 'airstrike'];
@@ -25,7 +39,14 @@ export function BattleHud({
   onFire,
   onToggleMute,
   onPause,
+  onSetWeatherPreset,
+  onSetTimeOfDay,
+  onUpdateEnvironmentSettings,
+  onUpdateEnvironmentOverrides,
+  onFastForwardEnvironment,
+  onResetEnvironmentState,
 }: BattleHudProps) {
+  const [showWorldEditor, setShowWorldEditor] = useState(false);
   const allTanks = [...hud.playerTanks, ...hud.enemyTanks];
   const activeTank = allTanks.find((t) => t.id === hud.activeTankId) ?? hud.playerTanks[0];
   const canControl = Boolean(
@@ -183,6 +204,23 @@ export function BattleHud({
             type="button"
             onClick={(e) => {
               e.currentTarget.blur();
+              setShowWorldEditor((v) => !v);
+            }}
+            aria-expanded={showWorldEditor}
+            className={`px-2.5 py-2 text-xs rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+              showWorldEditor
+                ? 'bg-amber-500 text-stone-950 border-amber-400 font-semibold'
+                : 'bg-stone-950/88 border-white/15 text-stone-200 hover:text-white'
+            }`}
+          >
+            <CloudSun className="w-3.5 h-3.5" />
+            <span>World Editor</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.currentTarget.blur();
               onToggleMute();
             }}
             aria-label={hud.muted ? 'Unmute audio' : 'Mute audio'}
@@ -204,6 +242,21 @@ export function BattleHud({
           </button>
         </div>
       </div>
+
+      {showWorldEditor && hud.environment && (
+        <WorldWeatherEditor
+          weatherPreset={hud.weatherPreset ?? 'sunny'}
+          timeOfDay={hud.timeOfDay ?? 'daytime'}
+          environment={hud.environment}
+          onSetWeatherPreset={onSetWeatherPreset}
+          onSetTimeOfDay={onSetTimeOfDay}
+          onUpdateSettings={onUpdateEnvironmentSettings}
+          onUpdateOverrides={onUpdateEnvironmentOverrides}
+          onFastForward={onFastForwardEnvironment}
+          onResetSurface={onResetEnvironmentState}
+          onClose={() => setShowWorldEditor(false)}
+        />
+      )}
 
       {/* BOTTOM BAR: Firing Console (Left) + 5-Slot Ammo Dock (Center) */}
       <div className="flex flex-col lg:flex-row items-stretch lg:items-end justify-between gap-3">

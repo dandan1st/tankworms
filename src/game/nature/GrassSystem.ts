@@ -107,6 +107,7 @@ export class GrassSystem {
   private matrixBuffer: Float32Array;
   private colorBuffer: Float32Array;
   private swayAccum = 0;
+  private heightScaleMultiplier = 1.0;
   private qualityTier: WorldConfig['qualityTier'];
 
   private readonly scaleScratch = new Vector3();
@@ -176,8 +177,15 @@ export class GrassSystem {
     }
   }
 
-  public update(wind: WindSample, camX: number, camZ: number, dt: number): void {
+  public update(
+    wind: WindSample,
+    camX: number,
+    camZ: number,
+    dt: number,
+    heightScaleMultiplier = 1.0
+  ): void {
     if (this.placements.length === 0) return;
+    this.heightScaleMultiplier = heightScaleMultiplier;
     const minInterval = this.qualityTier === 'low' ? 0.09 : 0.032;
     this.swayAccum += dt;
     if (this.swayAccum < minInterval) return;
@@ -229,7 +237,7 @@ export class GrassSystem {
       const tiltZ = -(windBend * 0.75 + gust);
       const tiltX = (windZ * 0.015) + Math.cos(time * 1.9 + p.phase) * swayAmp * 0.4;
 
-      this.scaleScratch.set(p.scaleX, p.scaleY, p.scaleZ);
+      this.scaleScratch.set(p.scaleX, p.scaleY * this.heightScaleMultiplier, p.scaleZ);
       this.posScratch.set(p.x, p.y - 0.03, p.z);
       Quaternion.RotationYawPitchRollToRef(p.rotY, tiltX, tiltZ, this.rotScratch);
       Matrix.ComposeToRef(this.scaleScratch, this.rotScratch, this.posScratch, this.matScratch);
