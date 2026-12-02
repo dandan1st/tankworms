@@ -38,6 +38,10 @@ export interface WorldEventMap {
   'environment:settingsChanged': {
     reactionIntensity: number;
   };
+  'studio:changed': {
+    section: string;
+  };
+  'studio:reset': Record<string, never>;
   'world:disposed': Record<string, never>;
 }
 

@@ -12,6 +12,7 @@ import {
   PointLight,
   Quaternion,
   Scene,
+  SceneInstrumentation,
   ShadowGenerator,
   StandardMaterial,
   Texture,
@@ -58,6 +59,14 @@ import type {
 } from './environment/SurfaceStateManager';
 import { WorldController } from './world/WorldController';
 import type { WeatherPresetId } from './world/WorldState';
+import type {
+  EnvironmentStudioConfig,
+  EnvironmentDiagnostics,
+  StudioSectionKey,
+  FullStudioPresetPayload,
+} from './world/StudioConfig';
+import type { WorldQualityTier } from './world/WorldConfig';
+import { qualityProfileToGraphicsSettings } from './performance/EnvironmentQuality';
 import {
   applyWebGL2RenderingPipeline,
   createWebGL2Engine,
@@ -130,6 +139,10 @@ export class BattlefieldController {
   private sunLight: DirectionalLight | null = null;
   private hemiLight: HemisphericLight | null = null;
   private shadowGenerator: ShadowGenerator | null = null;
+  private sceneInstrumentation: SceneInstrumentation | null = null;
+  private currentShadowMapSize = 2048;
+  private currentShadowSoftness: number | null = null;
+  private currentShadowDistance: number | null = null;
 
   private pipelineHandles: WebGL2PipelineHandles = {
     defaultPipeline: null,
@@ -237,6 +250,16 @@ export class BattlefieldController {
   private lastPointerX = 0;
   private lastPointerY = 0;
 
+  private freeCameraActive = false;
+  private savedCamState: {
+    mode: CameraMode;
+    pos: Vector3;
+    target: Vector3;
+    orbit: Vector3;
+  } | null = null;
+  private freeCamYaw = 0;
+  private freeCamPitch = 0.25;
+
   private onHudUpdate: (snapshot: HudSnapshot) => void;
   private resizeObserver: ResizeObserver | null = null;
 
@@ -298,6 +321,9 @@ export class BattlefieldController {
 
     this.scene = new Scene(this.engine);
     this.scene.useRightHandedSystem = false;
+    this.sceneInstrumentation = new SceneInstrumentation(this.scene);
+    this.sceneInstrumentation.captureActiveMeshesEvaluationTime = false;
+    this.sceneInstrumentation.captureRenderTime = false;
 
     this.camera = new UniversalCamera('main-cam', new Vector3(0, 32, -82), this.scene);
     this.camera.minZ = 0.5;
@@ -723,6 +749,189 @@ export class BattlefieldController {
     this.emitHud();
   }
 
+  public getDiagnostics(): EnvironmentDiagnostics {
+    const fps = this.engine ? Math.round(this.engine.getFps()) : 0;
+    const drawCalls = this.sceneInstrumentation?.drawCallsCounter.current ?? 0;
+    const activeMeshes = this.scene?.getActiveMeshes().length ?? 0;
+    const totalMeshes = this.scene?.meshes.length ?? 0;
+    const activeParticles = this.worldController?.getActiveParticleCount() ?? 0;
+    const vegetationInstances = this.worldController?.getVegetationCounts() ?? {
+      trees: 0,
+      shrubs: 0,
+      rocks: 0,
+      grass: 0,
+      total: 0,
+    };
+    const qualityTier = this.worldController?.getConfig().qualityTier ?? 'high';
+    const texturesCount = this.scene?.textures.length ?? 0;
+    const geometriesCount = this.scene?.geometries.length ?? 0;
+    const jsHeapMB =
+      typeof performance !== 'undefined' && (performance as any).memory
+        ? Math.round((performance as any).memory.usedJSHeapSize / 1048576)
+        : null;
+
+    return {
+      fps,
+      drawCalls,
+      activeMeshes,
+      totalMeshes,
+      activeParticles,
+      vegetationInstances,
+      qualityTier,
+      texturesCount,
+      geometriesCount,
+      jsHeapMB,
+    };
+  }
+
+  public setFreeCameraPreview(active: boolean): void {
+    if (this.freeCameraActive === active) return;
+    this.freeCameraActive = active;
+    if (active) {
+      this.savedCamState = {
+        mode: this.cameraMode,
+        pos: this.camPos.clone(),
+        target: this.camTarget.clone(),
+        orbit: this.userOrbitOffset.clone(),
+      };
+      if (this.camera) {
+        const dir = this.camTarget.subtract(this.camPos).normalize();
+        this.freeCamPitch = Math.asin(-Math.max(-0.95, Math.min(0.95, dir.y)));
+        this.freeCamYaw = Math.atan2(dir.x, dir.z);
+      }
+    } else {
+      if (this.savedCamState) {
+        this.cameraMode = this.savedCamState.mode;
+        this.camPos.copyFrom(this.savedCamState.pos);
+        this.camTarget.copyFrom(this.savedCamState.target);
+        this.userOrbitOffset.copyFrom(this.savedCamState.orbit);
+        this.savedCamState = null;
+      }
+    }
+    this.emitHud();
+  }
+
+  public isFreeCameraPreviewActive(): boolean {
+    return this.freeCameraActive;
+  }
+
+  public getStudioConfig(): EnvironmentStudioConfig | null {
+    return this.worldController?.getStudioConfig() ?? null;
+  }
+
+  public updateStudioSection<K extends StudioSectionKey>(
+    section: K,
+    patch: Partial<EnvironmentStudioConfig[K]>
+  ): void {
+    this.worldController?.updateStudioSection(section, patch);
+    if (section === 'lighting') {
+      this.syncShadowGeneratorSettings();
+    }
+    if (section === 'nature') {
+      this.refreshMirrorRenderList();
+    }
+    this.syncGameplayWeatherFromWorld();
+    this.emitHud();
+  }
+
+  public resetStudioSection(section: StudioSectionKey): void {
+    this.worldController?.resetStudioSection(section);
+    if (section === 'lighting') {
+      this.syncShadowGeneratorSettings();
+    }
+    if (section === 'nature') {
+      this.refreshMirrorRenderList();
+    }
+    this.syncGameplayWeatherFromWorld();
+    this.emitHud();
+  }
+
+  public resetFullStudio(): void {
+    this.worldController?.resetFullStudio();
+    this.syncShadowGeneratorSettings();
+    this.refreshMirrorRenderList();
+    this.syncGameplayWeatherFromWorld();
+    this.emitHud();
+  }
+
+  public setQualityTier(tier: WorldQualityTier): void {
+    this.worldController?.setQualityTier(tier);
+    const gSettings = qualityProfileToGraphicsSettings(tier, this.isSoftwareGl);
+    this.applyGraphicsSettings(gSettings);
+    this.syncShadowGeneratorSettings();
+    this.refreshMirrorRenderList();
+    this.emitHud();
+  }
+
+  public exportStudioPreset(): FullStudioPresetPayload | null {
+    return this.worldController?.exportStudioPreset() ?? null;
+  }
+
+  public applyFullStudioPreset(payload: FullStudioPresetPayload): void {
+    const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
+    const sampleNY = (x: number, z: number) => sampleTerrainNormal(sampleH, x, z).y;
+    this.worldController?.applyFullStudioPreset(payload, this.covers, sampleH, sampleNY);
+    const gSettings = qualityProfileToGraphicsSettings(payload.qualityTier, this.isSoftwareGl);
+    this.applyGraphicsSettings(gSettings);
+    this.syncShadowGeneratorSettings();
+    this.refreshMirrorRenderList();
+    this.syncGameplayWeatherFromWorld();
+    this.emitHud();
+  }
+
+  private syncShadowGeneratorSettings() {
+    if (!this.sunLight || !this.scene || this.isSoftwareGl) return;
+    const studio = this.worldController?.getStudioConfig();
+    const lighting = studio?.lighting;
+    const tier = this.worldController?.getConfig().qualityTier ?? 'high';
+    const defaultRes =
+      tier === 'ultra' ? 4096 : tier === 'high' ? 2048 : tier === 'medium' ? 1024 : 512;
+    const targetRes = Math.min(
+      lighting?.shadowResolution ?? defaultRes,
+      this.webgl2Caps.maxTextureSize
+    );
+    const targetSoftness = lighting?.shadowSoftness ?? (tier === 'ultra' ? 1.5 : 1.0);
+    const targetDistance =
+      lighting?.shadowDistance ?? (tier === 'ultra' ? 360 : tier === 'high' ? 280 : 200);
+
+    if (this.currentShadowDistance !== targetDistance) {
+      this.currentShadowDistance = targetDistance;
+      this.sunLight.shadowMaxZ = targetDistance;
+    }
+
+    if (this.currentShadowMapSize !== targetRes || !this.shadowGenerator) {
+      this.currentShadowMapSize = targetRes;
+      this.shadowGenerator?.dispose();
+      this.shadowGenerator = new ShadowGenerator(targetRes, this.sunLight);
+      this.shadowGenerator.usePercentageCloserFiltering = true;
+      this.shadowGenerator.filteringQuality =
+        targetRes >= 2048 ? ShadowGenerator.QUALITY_HIGH : ShadowGenerator.QUALITY_MEDIUM;
+      this.shadowGenerator.bias = 0.0006;
+      this.shadowGenerator.normalBias = 0.02;
+
+      for (const rig of this.tankRigs.values()) {
+        rig.root.getChildMeshes().forEach((m) => {
+          this.shadowGenerator?.addShadowCaster(m);
+        });
+      }
+      for (const crig of this.coverRigs.values()) {
+        crig.root.getChildMeshes().forEach((m) => {
+          this.shadowGenerator?.addShadowCaster(m);
+        });
+      }
+    }
+
+    if (this.currentShadowSoftness !== targetSoftness && this.shadowGenerator) {
+      this.currentShadowSoftness = targetSoftness;
+      this.shadowGenerator.filteringQuality =
+        targetSoftness > 1.2
+          ? ShadowGenerator.QUALITY_HIGH
+          : targetSoftness < 0.6
+            ? ShadowGenerator.QUALITY_LOW
+            : ShadowGenerator.QUALITY_MEDIUM;
+    }
+  }
+
   private syncGameplayWeatherFromWorld() {
     const ww = this.worldController?.getWeatherState();
     if (!ww) return;
@@ -1070,6 +1279,7 @@ export class BattlefieldController {
   }
 
   private handlePlayerTurnInput(tank: TankState, dt: number) {
+    if (this.freeCameraActive) return;
     let moved = false;
     const moveDir =
       (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight') ? 1 : 0) -
@@ -1690,6 +1900,56 @@ export class BattlefieldController {
 
   private updateGameplayCamera(dt: number) {
     if (!this.camera) return;
+
+    if (this.freeCameraActive) {
+      const speed =
+        (this.keysPressed.has('ShiftLeft') || this.keysPressed.has('ShiftRight') ? 55 : 24) * dt;
+      const forwardX = Math.sin(this.freeCamYaw);
+      const forwardZ = Math.cos(this.freeCamYaw);
+      const rightX = Math.cos(this.freeCamYaw);
+      const rightZ = -Math.sin(this.freeCamYaw);
+
+      if (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')) {
+        this.camPos.x += forwardX * speed;
+        this.camPos.z += forwardZ * speed;
+      }
+      if (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown')) {
+        this.camPos.x -= forwardX * speed;
+        this.camPos.z -= forwardZ * speed;
+      }
+      if (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight')) {
+        this.camPos.x += rightX * speed;
+        this.camPos.z += rightZ * speed;
+      }
+      if (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft')) {
+        this.camPos.x -= rightX * speed;
+        this.camPos.z -= rightZ * speed;
+      }
+      if (this.keysPressed.has('KeyE') || this.keysPressed.has('Space')) {
+        this.camPos.y += speed;
+      }
+      if (this.keysPressed.has('KeyQ')) {
+        this.camPos.y -= speed;
+      }
+
+      this.camPos.y = Math.max(this.level.waterLevel + 1.2, Math.min(140, this.camPos.y));
+      this.camPos.x = Math.max(-140, Math.min(140, this.camPos.x));
+      this.camPos.z = Math.max(-120, Math.min(120, this.camPos.z));
+
+      const dirX = Math.sin(this.freeCamYaw) * Math.cos(this.freeCamPitch);
+      const dirY = -Math.sin(this.freeCamPitch);
+      const dirZ = Math.cos(this.freeCamYaw) * Math.cos(this.freeCamPitch);
+      this.camTarget.set(
+        this.camPos.x + dirX * 20,
+        this.camPos.y + dirY * 20,
+        this.camPos.z + dirZ * 20
+      );
+
+      this.camera.position.copyFrom(this.camPos);
+      this.camera.setTarget(this.camTarget);
+      return;
+    }
+
     const active = this.getActiveTank();
 
     let desiredPos = new Vector3(0, 34, -84);
@@ -1807,6 +2067,10 @@ export class BattlefieldController {
       timeOfDay: this.worldController?.getTimeOfDay() ?? 'daytime',
       weatherPreset: this.worldController?.getWeatherManager().getTargetPreset() ?? 'sunny',
       environment: this.worldController?.getEnvironmentSnapshot() ?? null,
+      studioConfig: this.worldController?.getStudioConfig(),
+      diagnostics: this.getDiagnostics(),
+      freeCameraActive: this.freeCameraActive,
+      qualityTier: this.worldController?.getConfig().qualityTier ?? 'high',
     });
   }
 
@@ -1818,6 +2082,13 @@ export class BattlefieldController {
   private onKeyDown = (e: KeyboardEvent) => {
     if (this.phase !== 'playing' || this.isFormElementFocused()) return;
     this.keysPressed.add(e.code);
+
+    if (this.freeCameraActive) {
+      if (e.code === 'Escape') {
+        this.setFreeCameraPreview(false);
+      }
+      return;
+    }
 
     if (e.code === 'Space') {
       e.preventDefault();
@@ -1845,6 +2116,7 @@ export class BattlefieldController {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keysPressed.delete(e.code);
+    if (this.freeCameraActive) return;
     if (e.code === 'Space' && this.phase === 'playing' && this.chargingPower !== null) {
       this.fireCurrentTank(this.chargingPower);
     }
@@ -1868,6 +2140,12 @@ export class BattlefieldController {
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+
+    if (this.freeCameraActive) {
+      this.freeCamYaw += dx * 0.0035;
+      this.freeCamPitch = Math.max(-1.42, Math.min(1.42, this.freeCamPitch + dy * 0.0035));
+      return;
+    }
 
     this.userOrbitOffset.x = Math.max(-45, Math.min(45, this.userOrbitOffset.x - dx * 0.12));
     this.userOrbitOffset.y = Math.max(-10, Math.min(24, this.userOrbitOffset.y + dy * 0.08));
@@ -1911,6 +2189,8 @@ export class BattlefieldController {
     disposeWebGL2PostPipelines(this.pipelineHandles);
     this.pipelineHandles.mirrorTexture?.dispose();
     this.pipelineHandles.mirrorTexture = null;
+    this.sceneInstrumentation?.dispose();
+    this.sceneInstrumentation = null;
     this.shadowGenerator?.dispose();
     this.shadowGenerator = null;
     this.armorTex?.dispose();

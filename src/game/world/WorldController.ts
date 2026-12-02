@@ -33,7 +33,7 @@ import {
   resolvePresetFromGameplayWeather,
 } from '../weather/WeatherPresets';
 import { WindSystem, type WindSample } from '../weather/WindSystem';
-import { createWorldConfig, type WorldConfig } from './WorldConfig';
+import { createWorldConfig, type WorldConfig, type WorldQualityTier } from './WorldConfig';
 import { WorldEventBus } from './WorldEvents';
 import {
   createInitialWorldState,
@@ -42,6 +42,18 @@ import {
   type WorldState,
   type WorldWeatherState,
 } from './WorldState';
+import {
+  createDefaultStudioConfig,
+  cloneStudioConfig,
+  resetStudioSection as resetStudioSectionConfig,
+  type EnvironmentStudioConfig,
+  type StudioSectionKey,
+  type FullStudioPresetPayload,
+} from './StudioConfig';
+import {
+  createDefaultWeatherOverrides,
+  createDefaultReactionSettings,
+} from '../environment/SurfaceStateManager';
 
 export interface WorldSceneBindings {
   scene: Scene;
@@ -63,9 +75,13 @@ export class WorldController {
   private weatherManager: WeatherManager;
   private windSystem: WindSystem;
   private state: WorldState;
+  private studioConfig: EnvironmentStudioConfig = createDefaultStudioConfig();
 
   private sceneBindings: WorldSceneBindings | null = null;
   private currentLevel: LevelConfig | null = null;
+  private lastCovers: readonly CoverObject[] = [];
+  private lastSampleH: (x: number, z: number) => number = () => 0;
+  private lastSampleNY: (x: number, z: number) => number = () => 1;
 
   private skyManager: SkyManager | null = null;
   private fogSystem: FogSystem | null = null;
@@ -113,10 +129,14 @@ export class WorldController {
   }
 
   public updateConfig(overrides: Partial<WorldConfig>): void {
-    this.config = createWorldConfig(this.config.isSoftwareRenderer, {
-      ...this.config,
-      ...overrides,
-    });
+    const tierChanged =
+      overrides.qualityTier !== undefined && overrides.qualityTier !== this.config.qualityTier;
+    this.config = tierChanged
+      ? createWorldConfig(this.config.isSoftwareRenderer, overrides)
+      : createWorldConfig(this.config.isSoftwareRenderer, {
+          ...this.config,
+          ...overrides,
+        });
     this.weatherManager.setDefaultTransitionDuration(this.config.defaultTransitionDurationSeconds);
     this.qualityManager.updateConfig(this.config);
     this.skyManager?.applyQualityConfig(this.config);
@@ -124,6 +144,15 @@ export class WorldController {
     this.weatherParticles?.applyQualityConfig(this.config);
     this.envInteraction?.applyQualityConfig(this.config);
     this.natureManager?.applyQualityConfig(this.config);
+    if (this.natureManager && this.currentLevel) {
+      this.natureManager.rebuildIfStructuralChanged({
+        config: this.config,
+        natureStudio: this.studioConfig.nature,
+        covers: this.lastCovers,
+        sampleHeight: this.lastSampleH,
+        sampleNormalY: this.lastSampleNY,
+      });
+    }
     this.events.emit('config:changed', { config: this.getConfig() });
   }
 
@@ -337,6 +366,9 @@ export class WorldController {
     sampleNormalY: (x: number, z: number) => number;
   }): void {
     if (!this.sceneBindings) return;
+    this.lastCovers = params.covers;
+    this.lastSampleH = params.sampleHeight;
+    this.lastSampleNY = params.sampleNormalY;
     this.natureManager?.dispose();
     const weather = this.getWeatherState();
     this.natureManager = new NatureManager({
@@ -347,7 +379,167 @@ export class WorldController {
       covers: params.covers,
       sampleHeight: params.sampleHeight,
       sampleNormalY: params.sampleNormalY,
+      natureStudio: this.studioConfig.nature,
     });
+  }
+
+  public getStudioConfig(): EnvironmentStudioConfig {
+    return cloneStudioConfig(this.studioConfig);
+  }
+
+  public updateStudioSection<K extends StudioSectionKey>(
+    section: K,
+    patch: Partial<EnvironmentStudioConfig[K]>
+  ): void {
+    this.studioConfig = {
+      ...this.studioConfig,
+      [section]: {
+        ...this.studioConfig[section],
+        ...patch,
+      },
+    };
+
+    if (section === 'nature' && this.natureManager && this.currentLevel) {
+      this.natureManager.rebuildIfStructuralChanged({
+        config: this.config,
+        natureStudio: this.studioConfig.nature,
+        covers: this.lastCovers,
+        sampleHeight: this.lastSampleH,
+        sampleNormalY: this.lastSampleNY,
+      });
+    }
+
+    if (section === 'audio') {
+      soundEngine.audioEnabled = this.studioConfig.audio.audioEnabled;
+      soundEngine.masterVolume = this.studioConfig.audio.masterVolume;
+      soundEngine.syncMasterVolume();
+    }
+
+    this.events.emit('studio:changed', { section });
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.016, true);
+  }
+
+  public resetStudioSection(section: StudioSectionKey): void {
+    this.studioConfig = resetStudioSectionConfig(this.studioConfig, section);
+
+    if (section === 'nature' && this.natureManager && this.currentLevel) {
+      this.natureManager.rebuildIfStructuralChanged({
+        config: this.config,
+        natureStudio: this.studioConfig.nature,
+        covers: this.lastCovers,
+        sampleHeight: this.lastSampleH,
+        sampleNormalY: this.lastSampleNY,
+      });
+    }
+
+    if (section === 'audio') {
+      soundEngine.audioEnabled = this.studioConfig.audio.audioEnabled;
+      soundEngine.masterVolume = this.studioConfig.audio.masterVolume;
+      soundEngine.syncMasterVolume();
+    }
+
+    this.events.emit('studio:changed', { section });
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.016, true);
+  }
+
+  public resetFullStudio(): void {
+    this.studioConfig = createDefaultStudioConfig();
+    this.resetEnvironmentState();
+    this.updateEnvironmentOverrides(createDefaultWeatherOverrides());
+    this.updateEnvironmentSettings(createDefaultReactionSettings());
+
+    if (this.natureManager && this.currentLevel) {
+      this.natureManager.rebuildIfStructuralChanged({
+        config: this.config,
+        natureStudio: this.studioConfig.nature,
+        covers: this.lastCovers,
+        sampleHeight: this.lastSampleH,
+        sampleNormalY: this.lastSampleNY,
+      });
+    }
+
+    soundEngine.audioEnabled = this.studioConfig.audio.audioEnabled;
+    soundEngine.masterVolume = this.studioConfig.audio.masterVolume;
+    soundEngine.syncMasterVolume();
+
+    this.events.emit('studio:reset', {});
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.016, true);
+  }
+
+  public setQualityTier(tier: WorldQualityTier): void {
+    this.updateConfig({ qualityTier: tier });
+  }
+
+  public exportStudioPreset(): FullStudioPresetPayload {
+    return {
+      version: 1,
+      weatherPreset: this.weatherManager.getTargetPreset(),
+      timeOfDay: this.getTimeOfDay(),
+      qualityTier: this.config.qualityTier,
+      overrides: this.envInteraction?.getOverrides() ?? createDefaultWeatherOverrides(),
+      reactionSettings: this.envInteraction?.getSettings() ?? createDefaultReactionSettings(),
+      studioConfig: this.getStudioConfig(),
+    };
+  }
+
+  public applyFullStudioPreset(
+    payload: FullStudioPresetPayload,
+    covers?: readonly CoverObject[],
+    sampleHeight?: (x: number, z: number) => number,
+    sampleNormalY?: (x: number, z: number) => number
+  ): void {
+    if (covers) this.lastCovers = covers;
+    if (sampleHeight) this.lastSampleH = sampleHeight;
+    if (sampleNormalY) this.lastSampleNY = sampleNormalY;
+
+    this.studioConfig = cloneStudioConfig(payload.studioConfig);
+    this.setQualityTier(payload.qualityTier);
+    this.setTimeOfDay(payload.timeOfDay);
+    this.setWeatherPreset(payload.weatherPreset, { immediate: true });
+    this.updateEnvironmentOverrides(payload.overrides);
+    this.updateEnvironmentSettings(payload.reactionSettings);
+
+    if (this.natureManager && this.currentLevel) {
+      this.natureManager.rebuildIfStructuralChanged({
+        config: this.config,
+        natureStudio: this.studioConfig.nature,
+        covers: this.lastCovers,
+        sampleHeight: this.lastSampleH,
+        sampleNormalY: this.lastSampleNY,
+      });
+    }
+
+    soundEngine.audioEnabled = this.studioConfig.audio.audioEnabled;
+    soundEngine.masterVolume = this.studioConfig.audio.masterVolume;
+    soundEngine.syncMasterVolume();
+
+    this.events.emit('studio:changed', { section: 'full' });
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.016, true);
+  }
+
+  public getActiveParticleCount(): number {
+    return (
+      (this.weatherParticles?.getActiveParticleCount() ?? 0) +
+      (this.envInteraction?.getActiveParticleCount() ?? 0)
+    );
+  }
+
+  public getVegetationCounts(): {
+    trees: number;
+    shrubs: number;
+    rocks: number;
+    grass: number;
+    total: number;
+  } {
+    return (
+      this.natureManager?.getInstanceCounts() ?? {
+        trees: 0,
+        shrubs: 0,
+        rocks: 0,
+        grass: 0,
+        total: 0,
+      }
+    );
   }
 
   public notifyTerrainCrater(
@@ -506,6 +698,9 @@ export class WorldController {
         focusX,
         focusZ,
         dt,
+        waterTerrainStudio: this.studioConfig.waterTerrain,
+        weatherParticlesStudio: this.studioConfig.weatherParticles,
+        natureStudio: this.studioConfig.nature,
         onTerrainColorsNeedRefresh: () => bindings.onSurfaceStateChanged?.(effectiveWeather),
       });
     } else if (this.natureManager) {
@@ -514,7 +709,7 @@ export class WorldController {
 
     // Update environmental ambience audio & LOD culling
     environmentAudio.start();
-    environmentAudio.update(effectiveWeather, soundEngine.muted);
+    environmentAudio.update(effectiveWeather, soundEngine.muted, this.studioConfig.audio);
     if (bindings.camera) {
       this.lodManager.update(bindings.camera.position);
     }
@@ -531,14 +726,24 @@ export class WorldController {
         waterLevel: this.currentLevel?.waterLevel ?? -2.6,
         dt,
         enableLightning: this.config.enableLightning,
+        studio: this.studioConfig.weatherParticles,
         onLightning: (info) => {
           const distNorm = Math.min(1, Math.max(0, (info.distanceMeters - 200) / 900));
-          soundEngine.playLightning(distNorm);
+          soundEngine.playLightning(
+            distNorm,
+            (this.studioConfig.audio.audioEnabled ? this.studioConfig.audio.masterVolume : 0) *
+              this.studioConfig.weatherParticles.lightningIntensityScale
+          );
           this.events.emit('weather:lightning', info);
         },
         onThunder: (info) => {
           const distNorm = Math.min(1, Math.max(0, (info.distanceMeters - 300) / 1100));
-          soundEngine.playThunder(info.intensity, distNorm);
+          soundEngine.playThunder(
+            info.intensity,
+            distNorm,
+            (this.studioConfig.audio.audioEnabled ? this.studioConfig.audio.masterVolume : 0) *
+              this.studioConfig.audio.stormThunderVolume
+          );
           this.events.emit('weather:thunder', info);
         },
       });
@@ -546,11 +751,24 @@ export class WorldController {
 
     // 3. Sky, Sun, Clouds & Atmospheric Lighting
     const sunProfile =
-      this.skyManager?.update(effectiveWeather, wind.x, wind.z, dt, lightningFlash) ?? null;
+      this.skyManager?.update(effectiveWeather, wind.x, wind.z, dt, lightningFlash, {
+        atmosphere: this.studioConfig.atmosphere,
+        lighting: this.studioConfig.lighting,
+        cloudsAndFog: this.studioConfig.cloudsAndFog,
+        baseBloomEnabled:
+          this.config.qualityTier !== 'low' && !this.config.isSoftwareRenderer,
+      }) ?? null;
 
     // 4. Atmospheric Distance Fog & Ground Mist
     const timeOfDay = this.skyManager?.getTimeOfDay() ?? 'daytime';
-    this.fogSystem?.update(effectiveWeather, wind, sunProfile, timeOfDay, dt);
+    this.fogSystem?.update(
+      effectiveWeather,
+      wind,
+      sunProfile,
+      timeOfDay,
+      dt,
+      this.studioConfig.cloudsAndFog
+    );
   }
 
   public dispose(): void {

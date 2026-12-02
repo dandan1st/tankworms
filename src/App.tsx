@@ -207,6 +207,21 @@ export default function App() {
             controllerRef.current?.fastForwardEnvironment(sec)
           }
           onResetEnvironmentState={() => controllerRef.current?.resetEnvironmentState()}
+          onUpdateStudioSection={(section, patch) =>
+            controllerRef.current?.updateStudioSection(section, patch)
+          }
+          onResetStudioSection={(section) =>
+            controllerRef.current?.resetStudioSection(section)
+          }
+          onResetFullStudio={() => controllerRef.current?.resetFullStudio()}
+          onSetQualityTier={(tier) => controllerRef.current?.setQualityTier(tier)}
+          onExportStudioPreset={() => controllerRef.current?.exportStudioPreset() ?? null}
+          onApplyFullStudioPreset={(payload) =>
+            controllerRef.current?.applyFullStudioPreset(payload)
+          }
+          onSetFreeCameraPreview={(active) =>
+            controllerRef.current?.setFreeCameraPreview(active)
+          }
         />
       )}
 

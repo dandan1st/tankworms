@@ -1,6 +1,8 @@
 import type { TimeOfDayPreset } from './atmosphere/SunSystem';
 import type { EnvironmentHudSnapshot } from './environment/WeatherEnvironmentInteraction';
 import type { WeatherPresetId } from './world/WorldState';
+import type { EnvironmentStudioConfig, EnvironmentDiagnostics } from './world/StudioConfig';
+import type { WorldQualityTier } from './world/WorldConfig';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
@@ -180,6 +182,10 @@ export interface HudSnapshot {
   timeOfDay?: TimeOfDayPreset;
   weatherPreset?: WeatherPresetId;
   environment?: EnvironmentHudSnapshot | null;
+  studioConfig?: EnvironmentStudioConfig;
+  diagnostics?: EnvironmentDiagnostics;
+  freeCameraActive?: boolean;
+  qualityTier?: WorldQualityTier;
 }
 
 export const AMMO_SPECS: Record<AmmoType, AmmoSpec> = {

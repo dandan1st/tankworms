@@ -108,8 +108,13 @@ export function getEnvironmentQualityProfile(
 }
 
 export function qualityProfileToGraphicsSettings(
-  profile: EnvironmentQualitySettings
+  profileOrTier: EnvironmentQualitySettings | WorldQualityTier,
+  isSoftware = false
 ): GraphicsSettings {
+  const profile =
+    typeof profileOrTier === 'string'
+      ? getEnvironmentQualityProfile(profileOrTier, isSoftware)
+      : profileOrTier;
   return {
     shadows: profile.enableShadows,
     ssao: profile.enableSSAO,

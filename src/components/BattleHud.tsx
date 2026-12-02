@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { Volume2, VolumeX, Pause, Crosshair, CloudSun } from 'lucide-react';
 import type { TimeOfDayPreset } from '../game/atmosphere/SunSystem';
 import type {
@@ -7,6 +7,12 @@ import type {
 } from '../game/environment/SurfaceStateManager';
 import { AMMO_SPECS, type AmmoType, type CameraMode, type HudSnapshot, type LevelConfig } from '../game/types';
 import type { WeatherPresetId } from '../game/world/WorldState';
+import type {
+  EnvironmentStudioConfig,
+  StudioSectionKey,
+  FullStudioPresetPayload,
+} from '../game/world/StudioConfig';
+import type { WorldQualityTier } from '../game/world/WorldConfig';
 import { WorldWeatherEditor } from './WorldWeatherEditor';
 
 interface BattleHudProps {
@@ -25,6 +31,16 @@ interface BattleHudProps {
   onUpdateEnvironmentOverrides: (next: Partial<WeatherOverrideParams>) => void;
   onFastForwardEnvironment: (seconds?: number) => void;
   onResetEnvironmentState: () => void;
+  onUpdateStudioSection?: <K extends StudioSectionKey>(
+    section: K,
+    patch: Partial<EnvironmentStudioConfig[K]>
+  ) => void;
+  onResetStudioSection?: (section: StudioSectionKey) => void;
+  onResetFullStudio?: () => void;
+  onSetQualityTier?: (tier: WorldQualityTier) => void;
+  onExportStudioPreset?: () => FullStudioPresetPayload | null;
+  onApplyFullStudioPreset?: (payload: FullStudioPresetPayload) => void;
+  onSetFreeCameraPreview?: (active: boolean) => void;
 }
 
 const AMMO_ORDER: AmmoType[] = ['he', 'ap', 'cluster', 'smoke', 'airstrike'];
@@ -45,8 +61,32 @@ export function BattleHud({
   onUpdateEnvironmentOverrides,
   onFastForwardEnvironment,
   onResetEnvironmentState,
+  onUpdateStudioSection,
+  onResetStudioSection,
+  onResetFullStudio,
+  onSetQualityTier,
+  onExportStudioPreset,
+  onApplyFullStudioPreset,
+  onSetFreeCameraPreview,
 }: BattleHudProps) {
   const [showWorldEditor, setShowWorldEditor] = useState(false);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'F10') {
+        e.preventDefault();
+        setShowWorldEditor((prev) => {
+          const next = !prev;
+          if (!next && hud.freeCameraActive) {
+            onSetFreeCameraPreview?.(false);
+          }
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [hud.freeCameraActive, onSetFreeCameraPreview]);
   const allTanks = [...hud.playerTanks, ...hud.enemyTanks];
   const activeTank = allTanks.find((t) => t.id === hud.activeTankId) ?? hud.playerTanks[0];
   const canControl = Boolean(
@@ -204,17 +244,24 @@ export function BattleHud({
             type="button"
             onClick={(e) => {
               e.currentTarget.blur();
-              setShowWorldEditor((v) => !v);
+              setShowWorldEditor((prev) => {
+                const next = !prev;
+                if (!next && hud.freeCameraActive) {
+                  onSetFreeCameraPreview?.(false);
+                }
+                return next;
+              });
             }}
             aria-expanded={showWorldEditor}
-            className={`px-2.5 py-2 text-xs rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+            title="Environment Studio (F10)"
+            className={`px-2.5 py-2 text-xs rounded-md border flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition ${
               showWorldEditor
-                ? 'bg-amber-500 text-stone-950 border-amber-400 font-semibold'
+                ? 'bg-amber-500 text-stone-950 border-amber-400 font-bold'
                 : 'bg-stone-950/88 border-white/15 text-stone-200 hover:text-white'
             }`}
           >
             <CloudSun className="w-3.5 h-3.5" />
-            <span>World Editor</span>
+            <span>Studio (F10)</span>
           </button>
 
           <button
@@ -248,13 +295,29 @@ export function BattleHud({
           weatherPreset={hud.weatherPreset ?? 'sunny'}
           timeOfDay={hud.timeOfDay ?? 'daytime'}
           environment={hud.environment}
+          studioConfig={hud.studioConfig}
+          diagnostics={hud.diagnostics}
+          freeCameraActive={hud.freeCameraActive}
+          qualityTier={hud.qualityTier}
           onSetWeatherPreset={onSetWeatherPreset}
           onSetTimeOfDay={onSetTimeOfDay}
           onUpdateSettings={onUpdateEnvironmentSettings}
           onUpdateOverrides={onUpdateEnvironmentOverrides}
           onFastForward={onFastForwardEnvironment}
           onResetSurface={onResetEnvironmentState}
-          onClose={() => setShowWorldEditor(false)}
+          onUpdateStudioSection={onUpdateStudioSection}
+          onResetStudioSection={onResetStudioSection}
+          onResetFullStudio={onResetFullStudio}
+          onSetQualityTier={onSetQualityTier}
+          onExportStudioPreset={onExportStudioPreset}
+          onApplyFullStudioPreset={onApplyFullStudioPreset}
+          onSetFreeCameraPreview={onSetFreeCameraPreview}
+          onClose={() => {
+            if (hud.freeCameraActive) {
+              onSetFreeCameraPreview?.(false);
+            }
+            setShowWorldEditor(false);
+          }}
         />
       )}
 
