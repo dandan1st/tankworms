@@ -132,6 +132,13 @@ export function createWebGL2Engine(
     );
   }
 
+  if (!canvas.width || canvas.width === 0 || !canvas.height || canvas.height === 0) {
+    const w = canvas.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 800) || 800;
+    const h = canvas.clientHeight || (typeof window !== 'undefined' ? window.innerHeight : 600) || 600;
+    canvas.width = Math.max(100, w);
+    canvas.height = Math.max(100, h);
+  }
+
   const engine = new Engine(
     canvas,
     !isSoftwareRenderer,

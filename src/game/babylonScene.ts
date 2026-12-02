@@ -312,9 +312,7 @@ export class BattlefieldController {
     );
     this.graphics = qualityProfileToGraphicsSettings(initialProfile, this.isSoftwareGl);
 
-    if (this.isSoftwareGl) {
-      this.engine.setHardwareScalingLevel(1.5);
-    }
+    this.engine.setHardwareScalingLevel(1.0);
 
     if (this.disposed) {
       this.engine.dispose();
@@ -349,40 +347,43 @@ export class BattlefieldController {
     this.applyGraphicsSettings(this.graphics);
     this.attachInputListeners();
 
+    if (this.isSoftwareGl) {
+      this.engine.setHardwareScalingLevel(1.25);
+    }
+
     this.resizeObserver = new ResizeObserver(() => {
-      this.engine?.resize();
+      if (this.canvas && this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
+        this.engine?.resize();
+      }
       if (this.phase === 'paused') {
         this.emitHud();
       }
     });
     this.resizeObserver.observe(this.canvas);
 
-    let lastTime = performance.now();
-    if (this.isSoftwareGl) {
-      const stepSoftwareFrame = () => {
-        if (this.disposed || !this.scene) return;
-        const now = performance.now();
-        const rawDt = (now - lastTime) / 1000;
-        lastTime = now;
-        const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+    this.engine.onContextLostObservable.add(() => {
+      // Handle context lost safely
+    });
+    this.engine.onContextRestoredObservable.add(() => {
+      this.engine?.resize();
+    });
 
-        this.update(dt);
-        this.scene.render();
-        this.softwareTimerId = setTimeout(stepSoftwareFrame, 240);
-      };
-      stepSoftwareFrame();
-    } else {
-      this.engine.runRenderLoop(() => {
-        if (this.disposed || !this.scene) return;
-        const now = performance.now();
-        const rawDt = (now - lastTime) / 1000;
-        lastTime = now;
-        const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
-
-        this.update(dt);
-        this.scene.render();
-      });
+    // Render an immediate first frame so the preview is never blank on mount
+    if (this.scene) {
+      this.scene.render();
     }
+
+    let lastTime = performance.now();
+    this.engine.runRenderLoop(() => {
+      if (this.disposed || !this.scene) return;
+      const now = performance.now();
+      const rawDt = (now - lastTime) / 1000;
+      lastTime = now;
+      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+      this.update(dt);
+      this.scene.render();
+    });
 
     this.emitHud();
   }
