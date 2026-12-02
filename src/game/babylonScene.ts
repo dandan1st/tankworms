@@ -58,6 +58,7 @@ import type {
   WeatherReactionSettings,
 } from './environment/SurfaceStateManager';
 import { WorldController } from './world/WorldController';
+import { initBabylonExtensions } from './babylonExtensions';
 import type { WeatherPresetId } from './world/WorldState';
 import type {
   EnvironmentStudioConfig,
@@ -275,6 +276,7 @@ export class BattlefieldController {
   }
 
   public async init(initialPhase: GamePhase = 'title', levelId = 'verdant-valley') {
+    initBabylonExtensions();
     this.phase = initialPhase;
     this.level = getLevelById(levelId);
     this.engineError = null;
