@@ -280,13 +280,63 @@ export class BattlefieldController {
     this.weather = createWeatherForLevel(this.level, 1);
   }
 
+  private ensureValidCanvasDimensions(): Promise<DOMRect> {
+    return new Promise((resolve) => {
+      if (!this.canvas) {
+        resolve({
+          width: 800,
+          height: 600,
+          top: 0,
+          left: 0,
+          bottom: 600,
+          right: 800,
+          x: 0,
+          y: 0,
+          toJSON: () => {},
+        } as DOMRect);
+        return;
+      }
+      let rect = this.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        resolve(rect);
+        return;
+      }
+      let attempts = 0;
+      const check = () => {
+        if (this.disposed || !this.canvas) {
+          resolve(this.canvas ? this.canvas.getBoundingClientRect() : rect);
+          return;
+        }
+        rect = this.canvas.getBoundingClientRect();
+        if ((rect.width > 0 && rect.height > 0) || attempts > 120) {
+          resolve(rect);
+        } else {
+          attempts++;
+          requestAnimationFrame(check);
+        }
+      };
+      requestAnimationFrame(check);
+    });
+  }
+
   public async init(initialPhase: GamePhase = 'title', levelId = 'verdant-valley') {
+    if (this.engine || this.scene || this.disposed) return;
     this.phase = initialPhase;
     this.level = getLevelById(levelId);
     this.engineError = null;
 
+    const rect = await this.ensureValidCanvasDimensions();
+    const cssWidth = rect.width > 0 ? rect.width : (this.canvas.clientWidth || 800);
+    const cssHeight = rect.height > 0 ? rect.height : (this.canvas.clientHeight || 600);
+    const dpr = typeof window !== 'undefined' ? Math.min(2, Math.max(1, window.devicePixelRatio || 1)) : 1;
+
     const probe = detectSoftwareWebGL2();
     this.isSoftwareGl = probe.isSoftwareRenderer;
+
+    this.canvas.width = Math.round(cssWidth * (this.isSoftwareGl ? 1 : dpr));
+    this.canvas.height = Math.round(cssHeight * (this.isSoftwareGl ? 1 : dpr));
+
+    console.log('[Tankworms Init] Canvas CSS:', { width: cssWidth, height: cssHeight }, 'Backing Store:', { width: this.canvas.width, height: this.canvas.height }, 'BoundingClientRect:', rect, 'Renderer:', probe.rendererName, 'Software:', this.isSoftwareGl);
 
     try {
       this.engine = createWebGL2Engine(this.canvas, this.isSoftwareGl);
@@ -299,6 +349,9 @@ export class BattlefieldController {
       this.emitHud();
       return;
     }
+
+    this.engine.setSize(cssWidth, cssHeight);
+    this.engine.resize();
 
     this.webgl2Caps = inspectWebGL2Capabilities(
       this.engine,
@@ -368,9 +421,10 @@ export class BattlefieldController {
       this.engine?.resize();
     });
 
-    // Render an immediate first frame so the preview is never blank on mount
-    if (this.scene) {
+    // Render an immediate first successful frame so the preview is never blank on mount
+    if (this.scene && this.camera) {
       this.scene.render();
+      console.log('[Tankworms Init] First successful frame rendered. Active Camera:', this.camera.name, 'Drawing Buffer:', { width: this.engine.getRenderWidth(), height: this.engine.getRenderHeight() });
     }
 
     let lastTime = performance.now();

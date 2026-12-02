@@ -127,10 +127,12 @@ export default function App() {
   const phase = hud?.phase ?? 'title';
 
   return (
-    <main className="relative w-screen h-screen overflow-hidden bg-stone-950">
+    <main className="relative w-full h-full min-h-0 min-w-0 overflow-hidden bg-stone-950">
       <canvas
         ref={canvasRef}
         data-testid="battlefield-canvas"
+        width="1280"
+        height="720"
         tabIndex={0}
         className="block w-full h-full outline-none"
       />
