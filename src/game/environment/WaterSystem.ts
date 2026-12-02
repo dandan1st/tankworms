@@ -217,7 +217,13 @@ export class WaterSystem {
     this.qualityTier = config.qualityTier;
     this.isSoftwareRenderer = config.isSoftwareRenderer;
 
-    const subdivisions = this.isSoftwareRenderer ? 20 : 28;
+    const subdivisions = this.isSoftwareRenderer
+      ? 22
+      : this.qualityTier === 'ultra'
+        ? 42
+        : this.qualityTier === 'low'
+          ? 26
+          : 34;
     const wMesh = MeshBuilder.CreateGround(
       'water-plane',
       {

@@ -6,6 +6,8 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import type { VegetationReactionState } from '../environment/VegetationReactions';
+import type { ProceduralTextureFactory } from '../graphics/procedural/ProceduralTextureFactory';
+import { computeDistanceLodBand } from '../performance/EnvironmentLOD';
 import type { CoverObject, LevelConfig } from '../types';
 import type { WindSample } from '../weather/WindSystem';
 import { TREE_SPECIES_LIST, type NatureStudioConfig } from '../world/StudioConfig';
@@ -150,6 +152,7 @@ export class NatureManager {
   private grassSystem: GrassSystem | null = null;
   private level: LevelConfig;
   private qualityTier: WorldQualityTier;
+  private lodDistanceScale = 1.0;
   private crownSwayAccum = 0;
 
   private treeCountTotal = 0;
@@ -173,6 +176,7 @@ export class NatureManager {
     sampleHeight: (x: number, z: number) => number;
     sampleNormalY: (x: number, z: number) => number;
     natureStudio?: NatureStudioConfig;
+    textureFactory?: ProceduralTextureFactory;
   }) {
     const {
       scene,
@@ -183,12 +187,22 @@ export class NatureManager {
       sampleHeight,
       sampleNormalY,
       natureStudio,
+      textureFactory,
     } = params;
     this.scene = scene;
     this.level = level;
     this.qualityTier = config.qualityTier;
+    this.lodDistanceScale = config.lodDistanceScale ?? 1.0;
     this.lastWeather = initialWeather;
-    this.materials = new NatureMaterials(scene, level.biome, initialWeather, config.anisotropy);
+    this.materials = new NatureMaterials(
+      scene,
+      level.biome,
+      initialWeather,
+      config.anisotropy,
+      textureFactory,
+      config.qualityTier,
+      config.isSoftwareRenderer
+    );
     this.lastStructuralKey = buildNatureStructuralKey(config, natureStudio);
 
     this.populateAll(config, covers, sampleHeight, sampleNormalY, natureStudio);
@@ -629,16 +643,27 @@ export class NatureManager {
       if (!crown && !snow) continue;
 
       const list = batch.instances;
+      let anyUpdated = false;
       for (let i = 0; i < list.length; i++) {
         const inst = list[i];
+        const dx = inst.x - camX;
+        const dz = inst.z - camZ;
+        const band = computeDistanceLodBand(dx * dx + dz * dz, 110, 210, this.lodDistanceScale);
+        if (band === 'culled') continue;
+
+        const lodAmp = band === 'far' ? 0.35 : 1.0;
         const osc =
           Math.sin(wind.elapsedSeconds * 1.9 + inst.phase) *
           (0.012 + wind.speed * 0.0022) *
-          foliageFlutterScale;
+          foliageFlutterScale *
+          lodAmp;
         const tiltZ = baseLeanZ - osc;
         const tiltX =
           baseLeanX +
-          Math.cos(wind.elapsedSeconds * 1.5 + inst.phase) * 0.008 * foliageFlutterScale;
+          Math.cos(wind.elapsedSeconds * 1.5 + inst.phase) *
+            0.008 *
+            foliageFlutterScale *
+            lodAmp;
 
         this.scaleScratch.set(inst.scale, inst.scale, inst.scale);
         this.posScratch.set(inst.x, inst.y, inst.z);
@@ -648,8 +673,10 @@ export class NatureManager {
         if (snow && snow.isEnabled()) {
           this.matScratch.copyToArray(batch.snowMatrices, i * 16);
         }
+        anyUpdated = true;
       }
 
+      if (!anyUpdated) continue;
       if (crown) {
         crown.thinInstanceBufferUpdated('matrix');
       }
@@ -661,7 +688,8 @@ export class NatureManager {
 
   public applyQualityConfig(config: WorldConfig): void {
     this.qualityTier = config.qualityTier;
-    this.materials.applyQualityConfig(config.anisotropy);
+    this.lodDistanceScale = config.lodDistanceScale ?? 1.0;
+    this.materials.applyQualityConfig(config.anisotropy, config.isSoftwareRenderer);
     this.grassSystem?.applyQualityConfig(config);
   }
 

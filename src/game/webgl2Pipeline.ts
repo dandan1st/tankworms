@@ -11,6 +11,7 @@ import {
   SSRRenderingPipeline,
   UniversalCamera,
 } from '@babylonjs/core';
+import { EdgeDetectionPostProcess } from '@babylonjs/post-processes/edgeDetection/edgeDetectionPostProcess';
 import type { GraphicsSettings } from './types';
 
 export interface WebGL2Capabilities {
@@ -44,6 +45,7 @@ export interface WebGL2RenderConfig {
   ssaoRatio: 0.5 | 0.75 | 1.0;
   motionBlur: boolean;
   ssr: boolean;
+  edgeDetection: boolean;
   planarWaterReflection: boolean;
   waterReflectionSize: 256 | 512 | 1024;
   resolvedSettings: GraphicsSettings;
@@ -54,6 +56,7 @@ export interface WebGL2PipelineHandles {
   ssaoPipeline: SSAO2RenderingPipeline | null;
   ssrPipeline: SSRRenderingPipeline | null;
   motionBlur: MotionBlurPostProcess | null;
+  edgeDetection?: EdgeDetectionPostProcess | null;
   mirrorTexture: MirrorTexture | null;
   appliedHdr?: boolean;
   appliedSsaoRatio?: number;
@@ -245,6 +248,7 @@ export function resolveWebGL2RenderConfig(
   const motionBlur = canMrt && requested.motionBlur;
   const planarWaterReflection = canPostProcess && requested.planarWaterReflections;
   const ssr = canSsr && requested.ssr;
+  const edgeDetection = canMrt && Boolean(requested.edgeDetection);
   const waterReflectionSize = isSw
     ? 256
     : clampWaterReflectionSize(requested.waterReflectionSize, caps.maxTextureSize);
@@ -263,6 +267,7 @@ export function resolveWebGL2RenderConfig(
     ssaoRatio,
     motionBlur,
     ssr,
+    edgeDetection,
     planarWaterReflection,
     waterReflectionSize,
     resolvedSettings: {
@@ -279,6 +284,7 @@ export function resolveWebGL2RenderConfig(
       waterReflectionSize,
       renderScale: clampedRenderScale,
       sharpen,
+      edgeDetection,
     },
   };
 }
@@ -292,6 +298,8 @@ export function disposeWebGL2PostPipelines(handles: WebGL2PipelineHandles): void
   handles.ssrPipeline = null;
   handles.motionBlur?.dispose();
   handles.motionBlur = null;
+  handles.edgeDetection?.dispose();
+  handles.edgeDetection = null;
   handles.appliedHdr = undefined;
   handles.appliedSsaoRatio = undefined;
 }
@@ -494,6 +502,24 @@ export function applyWebGL2RenderingPipeline(params: {
     handles.ssrPipeline = null;
   }
 
+  // 5. Optional Edge Detection Post-Process from @babylonjs/post-processes (opt-in only)
+  if (config.edgeDetection && EdgeDetectionPostProcess.IsSupported) {
+    if (!handles.edgeDetection) {
+      try {
+        const edge = new EdgeDetectionPostProcess('edge-outline', scene, 1.0, camera);
+        edge.edgeIntensity = 0.16;
+        edge.edgeWidth = 0.2;
+        edge.renderMode = 0;
+        handles.edgeDetection = edge;
+      } catch {
+        handles.edgeDetection = null;
+      }
+    }
+  } else if (handles.edgeDetection) {
+    handles.edgeDetection.dispose();
+    handles.edgeDetection = null;
+  }
+
   // Ensure resolvedSettings accurately reflects actual active handles
   const actualMsaa = (
     handles.defaultPipeline ? Math.min(4, Math.max(1, handles.defaultPipeline.samples)) : 1
@@ -508,6 +534,7 @@ export function applyWebGL2RenderingPipeline(params: {
     ssao: Boolean(handles.ssaoPipeline),
     motionBlur: Boolean(handles.motionBlur),
     ssr: Boolean(handles.ssrPipeline),
+    edgeDetection: Boolean(handles.edgeDetection),
     planarWaterReflections: Boolean(waterMat ? handles.mirrorTexture : config.planarWaterReflection),
   };
 

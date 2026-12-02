@@ -51,14 +51,16 @@ import {
   createWeatherForLevel,
   getNextAliveTankId,
 } from './rules';
-import { ASSET_TEXTURES, createLoadedTexture, createProceduralNormalMap } from './textures';
+import { AssetLoader } from './graphics/loaders/AssetLoader';
+import { ProceduralTextureFactory } from './graphics/procedural/ProceduralTextureFactory';
+import { createTerrainPBRCustomMaterial } from './nature/NatureMaterials';
+import { BabylonUIManager } from './ui/BabylonUIManager';
 import type { TimeOfDayPreset } from './atmosphere/SunSystem';
 import type {
   WeatherOverrideParams,
   WeatherReactionSettings,
 } from './environment/SurfaceStateManager';
 import { WorldController } from './world/WorldController';
-import { initBabylonExtensions } from './babylonExtensions';
 import type { WeatherPresetId } from './world/WorldState';
 import type {
   EnvironmentStudioConfig,
@@ -186,7 +188,10 @@ export class BattlefieldController {
 
   private armorTex: Texture | null = null;
   private concreteTex: Texture | null = null;
-  private terrainNormalTex: DynamicTexture | null = null;
+  private woodCrateTex: Texture | null = null;
+  private textureFactory: ProceduralTextureFactory | null = null;
+  private assetLoader: AssetLoader | null = null;
+  private babylonUI: BabylonUIManager | null = null;
 
   private tanks: TankState[] = [];
   private tankRigs: Map<string, TankRig> = new Map();
@@ -276,7 +281,6 @@ export class BattlefieldController {
   }
 
   public async init(initialPhase: GamePhase = 'title', levelId = 'verdant-valley') {
-    initBabylonExtensions();
     this.phase = initialPhase;
     this.level = getLevelById(levelId);
     this.engineError = null;
@@ -329,6 +333,14 @@ export class BattlefieldController {
     this.camera.fov = 0.78;
 
     this.worldController = new WorldController(this.level, this.isSoftwareGl);
+    this.textureFactory = new ProceduralTextureFactory(
+      this.scene,
+      this.worldController.getConfig().qualityTier,
+      this.isSoftwareGl,
+      this.worldController.getConfig().anisotropy
+    );
+    this.assetLoader = new AssetLoader(this.scene);
+    this.babylonUI = new BabylonUIManager(this.scene);
 
     this.setupLighting();
     this.setupSharedTextures();
@@ -416,8 +428,8 @@ export class BattlefieldController {
         : profile.shadowSoftness > 1.2
           ? ShadowGenerator.QUALITY_HIGH
           : ShadowGenerator.QUALITY_MEDIUM;
-    this.shadowGenerator.bias = 0.0006;
-    this.shadowGenerator.normalBias = 0.02;
+    this.shadowGenerator.bias = this.isSoftwareGl ? 0.005 : 0.0018;
+    this.shadowGenerator.normalBias = this.isSoftwareGl ? 0.055 : 0.035;
 
     this.flashLight = new PointLight('blast-flash', new Vector3(0, -50, 0), this.scene);
     this.flashLight.diffuse = new Color3(1.0, 0.65, 0.2);
@@ -426,19 +438,19 @@ export class BattlefieldController {
   }
 
   private setupSharedTextures() {
-    if (!this.scene) return;
-    const anisotropy = this.worldController?.getConfig().anisotropy ?? (this.isSoftwareGl ? 2 : 8);
-    this.armorTex = createLoadedTexture(ASSET_TEXTURES.armor, this.scene, 2, 2, anisotropy);
-    this.concreteTex = createLoadedTexture(ASSET_TEXTURES.concrete, this.scene, 2, 2, anisotropy);
-    this.terrainNormalTex = createProceduralNormalMap(this.scene, 11, anisotropy);
+    if (!this.scene || !this.textureFactory) return;
+    this.armorTex = this.textureFactory.getArmorTexture();
+    this.concreteTex = this.textureFactory.getConcreteTexture();
+    this.woodCrateTex = this.textureFactory.getWoodCrateTexture();
   }
 
   private syncTextureAnisotropy(anisotropy: number) {
-    if (this.armorTex) this.armorTex.anisotropicFilteringLevel = anisotropy;
-    if (this.concreteTex) this.concreteTex.anisotropicFilteringLevel = anisotropy;
-    if (this.terrainNormalTex) this.terrainNormalTex.anisotropicFilteringLevel = anisotropy;
+    this.textureFactory?.setAnisotropy(anisotropy);
     if (this.terrainMat?.albedoTexture) {
       this.terrainMat.albedoTexture.anisotropicFilteringLevel = anisotropy;
+    }
+    if (this.terrainMat?.bumpTexture) {
+      this.terrainMat.bumpTexture.anisotropicFilteringLevel = anisotropy;
     }
     this.tankRigs.forEach((rig) => {
       if (rig.hullMaterial.albedoTexture) {
@@ -570,6 +582,7 @@ export class BattlefieldController {
         sampleHeight: sampleH,
         sampleNormalY: sampleNY,
         onSurfaceStateChanged: () => this.recomputeTerrainColorsAndNormals(),
+        textureFactory: this.textureFactory ?? undefined,
       });
       this.worldController.syncLevel(this.level, this.weather);
     }
@@ -592,6 +605,7 @@ export class BattlefieldController {
       covers: this.covers,
       sampleHeight: sampleH,
       sampleNormalY: sampleNY,
+      textureFactory: this.textureFactory ?? undefined,
     });
     const natureMats = this.worldController?.getNatureMaterials();
     for (const c of this.covers) {
@@ -601,7 +615,8 @@ export class BattlefieldController {
         this.scene,
         this.shadowGenerator,
         this.concreteTex!,
-        natureMats
+        natureMats,
+        this.woodCrateTex
       );
       this.coverRigs.set(c.id, crig);
     }
@@ -670,19 +685,16 @@ export class BattlefieldController {
     mesh.receiveShadows = true;
     this.terrainMesh = mesh;
 
-    const mat = new PBRMaterial('terrain-pbr', this.scene);
-    const texUrl =
-      this.level.biome === 'sand'
-        ? ASSET_TEXTURES.sand
-        : this.level.biome === 'snow'
-          ? ASSET_TEXTURES.snow
-          : ASSET_TEXTURES.grass;
     const anisotropy = this.worldController?.getConfig().anisotropy ?? (this.isSoftwareGl ? 2 : 8);
-    mat.albedoTexture = createLoadedTexture(texUrl, this.scene, 1, 1, anisotropy);
-    mat.bumpTexture = this.terrainNormalTex;
-    if (mat.bumpTexture) mat.bumpTexture.level = 0.55;
-    mat.metallic = 0.04;
-    mat.roughness = 0.88;
+    const mat = this.textureFactory
+      ? createTerrainPBRCustomMaterial({
+          scene: this.scene,
+          biome: this.level.biome,
+          textureFactory: this.textureFactory,
+          waterLevel: this.level.waterLevel,
+          anisotropy,
+        })
+      : new PBRMaterial('terrain-pbr', this.scene);
     mesh.material = mat;
     this.terrainMat = mat;
 
@@ -857,6 +869,7 @@ export class BattlefieldController {
       waterReflectionSize: mirror ? this.graphics.waterReflectionSize : 0,
       shadowEnabled: Boolean(this.sunLight?.shadowEnabled),
       shadowMapSize: this.sunLight?.shadowEnabled ? this.currentShadowMapSize : 0,
+      edgeDetectionEnabled: Boolean(this.pipelineHandles.edgeDetection),
     };
   }
 
@@ -988,8 +1001,8 @@ export class BattlefieldController {
           : targetSoftness < 0.6
             ? ShadowGenerator.QUALITY_LOW
             : ShadowGenerator.QUALITY_MEDIUM;
-      this.shadowGenerator.bias = 0.0006;
-      this.shadowGenerator.normalBias = 0.02;
+      this.shadowGenerator.bias = 0.0018;
+      this.shadowGenerator.normalBias = 0.035;
 
       for (const rig of this.tankRigs.values()) {
         rig.root.getChildMeshes().forEach((m) => {
@@ -1274,8 +1287,9 @@ export class BattlefieldController {
       }
     }
 
-    // Update debris & shockwave pools
+    // Update debris, shockwave pools & Babylon GUI world callouts
     this.updateEffects(dt);
+    this.babylonUI?.update(dt);
 
     if (this.phase === 'paused' || this.phase === 'gameover') {
       return;
@@ -1760,8 +1774,18 @@ export class BattlefieldController {
           if (attacker && attacker.id !== t.id) attacker.kills++;
           this.spawnBurst({ x: t.x, y: t.y + 1.2, z: t.z }, new Color3(1.0, 0.45, 0.1), 28, 5.2);
           this.setBanner(`${t.name} Destroyed!`);
+          this.babylonUI?.showImpactCallout({
+            text: 'DESTROYED!',
+            worldPos: { x: t.x, y: t.y + 3.2, z: t.z },
+            colorHex: '#f87171',
+          });
         } else {
           this.setBanner(`${directHit ? 'Direct Hit!' : 'Splash Hit'} −${damage} HP on ${t.name}`);
+          this.babylonUI?.showImpactCallout({
+            text: directHit ? `DIRECT −${damage}` : `−${damage} HP`,
+            worldPos: { x: t.x, y: t.y + 3.0, z: t.z },
+            colorHex: directHit ? '#fb923c' : '#fbbf24',
+          });
         }
       }
       if (rig) this.syncTankRig(t, rig);
@@ -2283,11 +2307,17 @@ export class BattlefieldController {
     this.sceneInstrumentation = null;
     this.shadowGenerator?.dispose();
     this.shadowGenerator = null;
-    this.armorTex?.dispose();
-    this.concreteTex?.dispose();
-    this.terrainNormalTex?.dispose();
+    this.babylonUI?.dispose();
+    this.babylonUI = null;
+    this.assetLoader?.dispose();
+    this.assetLoader = null;
+    this.armorTex = null;
+    this.concreteTex = null;
+    this.woodCrateTex = null;
     this.worldController?.dispose();
     this.worldController = null;
+    this.textureFactory?.dispose();
+    this.textureFactory = null;
     this.terrainMesh?.dispose();
     this.terrainMat?.dispose();
     this.scene?.dispose();

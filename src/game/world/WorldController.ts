@@ -24,6 +24,7 @@ import {
 } from '../environment/WeatherEnvironmentInteraction';
 import { NatureManager } from '../nature/NatureManager';
 import type { NatureMaterials } from '../nature/NatureMaterials';
+import type { ProceduralTextureFactory } from '../graphics/procedural/ProceduralTextureFactory';
 import type { CoverObject, LevelConfig, WeatherState } from '../types';
 import { FogSystem } from '../weather/FogSystem';
 import { WeatherManager, type WeatherTransitionOptions } from '../weather/WeatherManager';
@@ -67,6 +68,7 @@ export interface WorldSceneBindings {
   sampleHeight?: (x: number, z: number) => number;
   sampleNormalY?: (x: number, z: number) => number;
   onSurfaceStateChanged?: (weather: WorldWeatherState) => void;
+  textureFactory?: ProceduralTextureFactory;
 }
 
 export class WorldController {
@@ -376,6 +378,7 @@ export class WorldController {
     covers: readonly CoverObject[];
     sampleHeight: (x: number, z: number) => number;
     sampleNormalY: (x: number, z: number) => number;
+    textureFactory?: ProceduralTextureFactory;
   }): void {
     if (!this.sceneBindings) return;
     this.lastCovers = params.covers;
@@ -392,6 +395,7 @@ export class WorldController {
       sampleHeight: params.sampleHeight,
       sampleNormalY: params.sampleNormalY,
       natureStudio: this.studioConfig.nature,
+      textureFactory: params.textureFactory ?? this.sceneBindings.textureFactory,
     });
   }
 

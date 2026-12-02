@@ -1,11 +1,8 @@
-import {
-  Color3,
-  DynamicTexture,
-  PBRMaterial,
-  Scene,
-  Texture,
-} from '@babylonjs/core';
+import { Color3, PBRMaterial, Scene, Texture } from '@babylonjs/core';
+import { PBRCustomMaterial } from '@babylonjs/materials/custom/pbrCustomMaterial';
 import type { VegetationReactionState } from '../environment/VegetationReactions';
+import { ProceduralTextureFactory } from '../graphics/procedural/ProceduralTextureFactory';
+import type { WorldQualityTier } from '../types';
 import type { BiomeKind, RgbTuple, WorldWeatherState } from '../world/WorldState';
 
 export interface SeasonalNaturePalette {
@@ -45,7 +42,6 @@ export function computeSeasonalNaturePalette(
   const wet = clamp01(reaction ? reaction.foliageWetness : weather.groundWetness);
   const snow = clamp01(reaction ? reaction.branchSnowLoad : weather.snowCoverage);
 
-  // Base biome tones
   let conifer: RgbTuple =
     biome === 'snow'
       ? [0.14, 0.27, 0.22]
@@ -95,7 +91,6 @@ export function computeSeasonalNaturePalette(
         ? [0.54, 0.6, 0.68]
         : [0.48, 0.5, 0.48];
 
-  // Seasonal shifts controlled by WorldWeatherState preset + temperature/snow
   if (weather.preset === 'spring') {
     deciduous = lerp3(deciduous, [0.28, 0.56, 0.24], 0.65);
     shrub = lerp3(shrub, [0.3, 0.54, 0.25], 0.55);
@@ -116,7 +111,6 @@ export function computeSeasonalNaturePalette(
     shrub = lerp3(shrub, [0.28, 0.35, 0.33], 0.45);
   }
 
-  // Continuous seasonal & drought blending when VegetationReactionState is active
   if (reaction) {
     if (reaction.springRegrowth > 0.05) {
       const sp = reaction.springRegrowth;
@@ -143,7 +137,6 @@ export function computeSeasonalNaturePalette(
     }
   }
 
-  // Snow frosting across vegetation & stones
   if (snow > 0.05) {
     conifer = lerp3(conifer, [0.36, 0.48, 0.48], snow * 0.42);
     deciduous = lerp3(deciduous, [0.58, 0.66, 0.72], snow * 0.52);
@@ -153,7 +146,6 @@ export function computeSeasonalNaturePalette(
     stone = lerp3(stone, [0.78, 0.84, 0.9], snow * 0.55);
   }
 
-  // Wetness darkens foliage, bark & stone slightly and lowers roughness for realistic rain sheen
   if (wet > 0.05) {
     const leafWet = 1 - wet * 0.16;
     conifer = [conifer[0] * leafWet, conifer[1] * leafWet, conifer[2] * leafWet];
@@ -179,93 +171,75 @@ export function computeSeasonalNaturePalette(
   };
 }
 
-function createBarkTexture(scene: Scene, anisotropy = 8): DynamicTexture {
-  const size = 256;
-  const tex = new DynamicTexture(
-    'nature-bark-tex',
-    { width: size, height: size },
-    scene,
-    true,
-    Texture.TRILINEAR_SAMPLINGMODE
-  );
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.anisotropicFilteringLevel = anisotropy;
-  const ctx = tex.getContext();
-  ctx.fillStyle = '#c8c8c8';
-  ctx.fillRect(0, 0, size, size);
+/**
+ * Builds a terrain PBRCustomMaterial (@babylonjs/materials) enhanced with procedural
+ * world-space cliff striations, macro terrain color variation, and shoreline dampening,
+ * while preserving vertex colors (scorch/wetness/snow), bump maps, clearCoat, and shadows.
+ */
+export function createTerrainPBRCustomMaterial(params: {
+  scene: Scene;
+  biome: BiomeKind;
+  textureFactory: ProceduralTextureFactory;
+  waterLevel: number;
+  anisotropy?: number;
+}): PBRMaterial {
+  const { scene, biome, textureFactory, waterLevel, anisotropy = 8 } = params;
+  const { albedoTex, bumpTex } = textureFactory.getTerrainTextures(biome, 1.0, 1.0);
+  albedoTex.anisotropicFilteringLevel = anisotropy;
+  bumpTex.anisotropicFilteringLevel = anisotropy;
 
-  for (let i = 0; i < 128; i++) {
-    const x = (i * 23) % size;
-    const w = 1 + (i % 3);
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(65, 58, 52, 0.38)' : 'rgba(235, 228, 218, 0.25)';
-    ctx.fillRect(x, 0, w, size);
+  const mat = new PBRCustomMaterial('terrain-pbr-custom', scene);
+  mat.albedoTexture = albedoTex;
+  mat.bumpTexture = bumpTex;
+  if (mat.bumpTexture) {
+    mat.bumpTexture.level = 0.62;
   }
-  for (let i = 0; i < 180; i++) {
-    const x = (i * 41) % size;
-    const y = (i * 67) % size;
-    ctx.fillStyle = 'rgba(40, 34, 28, 0.3)';
-    ctx.fillRect(x, y, 2, 12 + (i % 16));
-  }
-  tex.update();
-  return tex;
-}
+  mat.metallic = 0.04;
+  mat.roughness = 0.88;
 
-function createFoliageDetailTexture(scene: Scene, anisotropy = 8): DynamicTexture {
-  const size = 256;
-  const tex = new DynamicTexture(
-    'nature-foliage-tex',
-    { width: size, height: size },
-    scene,
-    true,
-    Texture.TRILINEAR_SAMPLINGMODE
-  );
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.anisotropicFilteringLevel = anisotropy;
-  const ctx = tex.getContext();
-  ctx.fillStyle = '#d4d4d4';
-  ctx.fillRect(0, 0, size, size);
+  const rockColor =
+    biome === 'sand'
+      ? new Color3(0.56, 0.41, 0.27)
+      : biome === 'snow'
+        ? new Color3(0.36, 0.42, 0.49)
+        : new Color3(0.34, 0.33, 0.31);
 
-  for (let i = 0; i < 420; i++) {
-    const x = (i * 53 + (i % 7) * 9) % size;
-    const y = (i * 89 + (i % 5) * 11) % size;
-    const r = 3 + (i % 7);
-    ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(30,45,25,0.22)';
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  tex.update();
-  return tex;
-}
+  mat.AddUniform('uWaterLevel', 'float', waterLevel);
+  mat.AddUniform('uCliffRockColor', 'vec3', rockColor);
 
-function createStoneDetailTexture(scene: Scene, anisotropy = 8): DynamicTexture {
-  const size = 256;
-  const tex = new DynamicTexture(
-    'nature-stone-tex',
-    { width: size, height: size },
-    scene,
-    true,
-    Texture.TRILINEAR_SAMPLINGMODE
-  );
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.anisotropicFilteringLevel = anisotropy;
-  const ctx = tex.getContext();
-  ctx.fillStyle = '#cfcfcf';
-  ctx.fillRect(0, 0, size, size);
+  mat.Fragment_Definitions(`
+    float terrainHash(vec2 p) {
+      return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+    }
+    float terrainMacroNoise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      vec2 u = f * f * (3.0 - 2.0 * f);
+      float a = terrainHash(i);
+      float b = terrainHash(i + vec2(1.0, 0.0));
+      float c = terrainHash(i + vec2(0.0, 1.0));
+      float d = terrainHash(i + vec2(1.0, 1.0));
+      return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    }
+  `);
 
-  for (let i = 0; i < 320; i++) {
-    const x = (i * 37) % size;
-    const y = (i * 79) % size;
-    const w = 5 + (i % 18);
-    const h = 2 + (i % 8);
-    ctx.fillStyle = i % 2 === 0 ? 'rgba(60, 58, 55, 0.18)' : 'rgba(245, 242, 236, 0.16)';
-    ctx.fillRect(x, y, w, h);
-  }
-  tex.update();
-  return tex;
+  mat.Fragment_Before_Lights(`
+    float macro = terrainMacroNoise(vPositionW.xz * 0.085);
+    float micro = terrainMacroNoise(vPositionW.xz * 0.34);
+    float macroMod = 0.90 + macro * 0.16 + micro * 0.06;
+    surfaceAlbedo *= macroMod;
+
+    // Geological strata striations on exposed cliff slopes
+    float slopeMask = smoothstep(0.84, 0.56, clamp(normalW.y, 0.0, 1.0));
+    float strata = 0.82 + 0.18 * sin(vPositionW.y * 2.4 + vPositionW.x * 0.22 + macro * 3.0);
+    surfaceAlbedo = mix(surfaceAlbedo, uCliffRockColor * strata, slopeMask * 0.62);
+
+    // Subtle damp mineral band right along waterline
+    float shoreBand = 1.0 - smoothstep(uWaterLevel - 0.2, uWaterLevel + 1.15, vPositionW.y);
+    surfaceAlbedo *= mix(1.0, 0.72, shoreBand * 0.55);
+  `);
+
+  return mat;
 }
 
 export class NatureMaterials {
@@ -277,43 +251,85 @@ export class NatureMaterials {
   public readonly snowMat: PBRMaterial;
   public readonly grassMat: PBRMaterial;
 
-  private barkTex: DynamicTexture;
-  private foliageTex: DynamicTexture;
-  private stoneTex: DynamicTexture;
+  private ownsFactory: boolean;
+  private textureFactory: ProceduralTextureFactory;
+  private barkTex: Texture;
+  private foliageTex: Texture;
+  private stoneTex: Texture;
+  private isSoftwareRenderer: boolean;
 
-  constructor(scene: Scene, biome: BiomeKind, weather: WorldWeatherState, anisotropy = 8) {
-    this.barkTex = createBarkTexture(scene, anisotropy);
-    this.foliageTex = createFoliageDetailTexture(scene, anisotropy);
-    this.stoneTex = createStoneDetailTexture(scene, anisotropy);
+  constructor(
+    scene: Scene,
+    biome: BiomeKind,
+    weather: WorldWeatherState,
+    anisotropy = 8,
+    textureFactory?: ProceduralTextureFactory,
+    qualityTier: WorldQualityTier = 'high',
+    isSoftwareRenderer = false
+  ) {
+    this.isSoftwareRenderer = isSoftwareRenderer;
+    this.ownsFactory = !textureFactory;
+    this.textureFactory =
+      textureFactory ??
+      new ProceduralTextureFactory(scene, qualityTier, isSoftwareRenderer, anisotropy);
+
+    const bark = this.textureFactory.getBarkTextures();
+    const foliage = this.textureFactory.getFoliageTextures();
+    const stone = this.textureFactory.getStoneTextures();
+    const snow = this.textureFactory.getSnowDetailTextures();
+
+    this.barkTex = bark.albedoTex;
+    this.foliageTex = foliage.albedoTex;
+    this.stoneTex = stone.albedoTex;
 
     this.barkMat = new PBRMaterial('nature-bark-pbr', scene);
-    this.barkMat.albedoTexture = this.barkTex;
+    this.barkMat.albedoTexture = bark.albedoTex;
+    this.barkMat.bumpTexture = bark.bumpTex;
+    this.barkMat.bumpTexture.level = 0.7;
     this.barkMat.metallic = 0.02;
 
     this.coniferMat = new PBRMaterial('nature-conifer-pbr', scene);
-    this.coniferMat.albedoTexture = this.foliageTex;
+    this.coniferMat.albedoTexture = foliage.albedoTex;
+    this.coniferMat.bumpTexture = foliage.bumpTex;
+    this.coniferMat.bumpTexture.level = 0.35;
     this.coniferMat.metallic = 0.02;
 
     this.deciduousMat = new PBRMaterial('nature-deciduous-pbr', scene);
-    this.deciduousMat.albedoTexture = this.foliageTex;
+    this.deciduousMat.albedoTexture = foliage.albedoTex;
+    this.deciduousMat.bumpTexture = foliage.bumpTex;
+    this.deciduousMat.bumpTexture.level = 0.32;
     this.deciduousMat.metallic = 0.02;
 
     this.shrubMat = new PBRMaterial('nature-shrub-pbr', scene);
-    this.shrubMat.albedoTexture = this.foliageTex;
+    this.shrubMat.albedoTexture = foliage.albedoTex;
+    this.shrubMat.bumpTexture = foliage.bumpTex;
+    this.shrubMat.bumpTexture.level = 0.3;
     this.shrubMat.metallic = 0.02;
 
+    if (!isSoftwareRenderer) {
+      for (const m of [this.coniferMat, this.deciduousMat, this.shrubMat]) {
+        m.subSurface.isTranslucencyEnabled = true;
+        m.subSurface.translucencyIntensity = 0.24;
+      }
+    }
+
     this.stoneMat = new PBRMaterial('nature-stone-pbr', scene);
-    this.stoneMat.albedoTexture = this.stoneTex;
+    this.stoneMat.albedoTexture = stone.albedoTex;
+    this.stoneMat.bumpTexture = stone.bumpTex;
+    this.stoneMat.bumpTexture.level = 0.72;
     this.stoneMat.metallic = 0.06;
 
     this.snowMat = new PBRMaterial('nature-snow-pbr', scene);
+    this.snowMat.albedoTexture = snow.albedoTex;
+    this.snowMat.bumpTexture = snow.bumpTex;
+    this.snowMat.bumpTexture.level = 0.28;
     this.snowMat.albedoColor = new Color3(0.88, 0.93, 0.98);
-    this.snowMat.roughness = 0.64;
+    this.snowMat.roughness = 0.62;
     this.snowMat.metallic = 0.02;
 
     this.grassMat = new PBRMaterial('nature-grass-pbr', scene);
     this.grassMat.metallic = 0.01;
-    this.grassMat.roughness = 0.88;
+    this.grassMat.roughness = 0.86;
     this.grassMat.backFaceCulling = false;
 
     this.applyWeather(biome, weather);
@@ -353,14 +369,29 @@ export class NatureMaterials {
 
     this.stoneMat.albedoColor = new Color3(p.stone[0], p.stone[1], p.stone[2]);
     this.stoneMat.roughness = p.stoneRoughness;
+    if (!this.isSoftwareRenderer) {
+      this.stoneMat.clearCoat.isEnabled = wet > 0.18;
+      this.stoneMat.clearCoat.intensity = wet * 0.45;
+      this.stoneMat.clearCoat.roughness = 0.18;
+    }
 
     this.grassMat.albedoColor = new Color3(p.grassTip[0], p.grassTip[1], p.grassTip[2]);
-    this.grassMat.roughness = Math.max(0.42, 0.9 - wet * 0.4);
+    this.grassMat.roughness = Math.max(0.42, 0.88 - wet * 0.4);
 
     return p;
   }
 
-  public applyQualityConfig(anisotropy: number): void {
+  public applyQualityConfig(anisotropy: number, isSoftwareRenderer?: boolean): void {
+    if (typeof isSoftwareRenderer === 'boolean') {
+      this.isSoftwareRenderer = isSoftwareRenderer;
+      for (const m of [this.coniferMat, this.deciduousMat, this.shrubMat]) {
+        m.subSurface.isTranslucencyEnabled = !isSoftwareRenderer;
+      }
+      if (isSoftwareRenderer) {
+        this.stoneMat.clearCoat.isEnabled = false;
+      }
+    }
+    this.textureFactory.setAnisotropy(anisotropy);
     this.barkTex.anisotropicFilteringLevel = anisotropy;
     this.foliageTex.anisotropicFilteringLevel = anisotropy;
     this.stoneTex.anisotropicFilteringLevel = anisotropy;
@@ -374,8 +405,8 @@ export class NatureMaterials {
     this.stoneMat.dispose();
     this.snowMat.dispose();
     this.grassMat.dispose();
-    this.barkTex.dispose();
-    this.foliageTex.dispose();
-    this.stoneTex.dispose();
+    if (this.ownsFactory) {
+      this.textureFactory.dispose();
+    }
   }
 }

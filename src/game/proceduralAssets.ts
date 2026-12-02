@@ -11,16 +11,11 @@ import {
 import type { NatureMaterials } from './nature/NatureMaterials';
 import { buildDetailedRockMesh } from './nature/ShrubGenerator';
 import { buildProceduralTreeRig, type ProceduralTreeSpecies } from './nature/TreeGenerator';
-import type { BiomeType } from './proceduralSky';
 import type { CoverObject, LevelConfig } from './types';
+import type { BiomeKind } from './world/WorldState';
 
 export type TreeKind = 'pine' | 'spruce' | 'fir' | 'broadleaf' | 'bush' | 'dead' | 'log';
 export type RockKind = 'small' | 'medium' | 'boulder' | 'outcrop' | 'cliff' | 'sandstone' | 'snowrock';
-
-function seededRandom(seed: number, index: number): number {
-  const x = Math.sin(seed * 12.9898 + index * 78.233) * 43758.5453;
-  return x - Math.floor(x);
-}
 
 const coverMaterialCache = new WeakMap<Scene, Map<string, PBRMaterial>>();
 
@@ -49,7 +44,8 @@ export function buildCoverRigCustom(
   scene: Scene,
   shadowGenerator: ShadowGenerator | null,
   concreteTex: Texture,
-  natureMaterials?: NatureMaterials
+  natureMaterials?: NatureMaterials,
+  woodCrateTex?: Texture | null
 ) {
   const root = new TransformNode(`cover-root-${cover.id}`, scene);
   root.position.set(cover.x, cover.y, cover.z);
@@ -96,7 +92,7 @@ export function buildCoverRigCustom(
 
     const roof = MeshBuilder.CreateCylinder(
       `bunker-roof-${cover.id}`,
-      { diameterTop: 3.6, diameterBottom: 4.9, height: 1.15, tessellation: 6 },
+      { diameterTop: 3.6, diameterBottom: 4.9, height: 1.15, tessellation: 8 },
       scene
     );
     roof.parent = root;
@@ -115,16 +111,17 @@ export function buildCoverRigCustom(
 
     for (let row = 0; row < 3; row++) {
       for (let col = -1; col <= 1; col++) {
-        const bag = MeshBuilder.CreateBox(
+        const bag = MeshBuilder.CreateSphere(
           `bag-${cover.id}-${row}-${col}`,
-          { width: 0.95, height: 0.48, depth: 1.25 },
+          { diameter: 1.0, segments: 6 },
           scene
         );
         bag.parent = root;
+        bag.scaling.set(0.95, 0.48, 1.28);
         bag.position.set(
           (row % 2) * 0.22 - 0.1,
-          0.25 + row * 0.44,
-          col * 1.18
+          0.25 + row * 0.42,
+          col * 1.15
         );
         bag.material = bagMat;
         register(bag);
@@ -133,8 +130,11 @@ export function buildCoverRigCustom(
   } else if (cover.kind === 'crate') {
     const woodMat = getSharedCoverMaterial(scene, 'crate-wood', () => {
       const m = new PBRMaterial('crate-mat-shared', scene);
-      m.albedoColor = new Color3(0.42, 0.35, 0.24);
-      m.metallic = 0.15;
+      if (woodCrateTex) {
+        m.albedoTexture = woodCrateTex;
+      }
+      m.albedoColor = woodCrateTex ? new Color3(0.75, 0.65, 0.5) : new Color3(0.42, 0.35, 0.24);
+      m.metallic = 0.12;
       m.roughness = 0.78;
       return m;
     });
@@ -209,7 +209,6 @@ export function buildCoverRigCustom(
     rockMesh.freezeWorldMatrix();
     meshes.push(rockMesh);
   } else {
-    // Lightweight fallback if called without NatureMaterials
     const fallbackMat = getSharedCoverMaterial(scene, `fallback-${level.biome}`, () => {
       const m = new PBRMaterial(`fallback-cover-mat-${level.biome}`, scene);
       m.albedoTexture = concreteTex;
@@ -222,7 +221,11 @@ export function buildCoverRigCustom(
       m.roughness = 0.88;
       return m;
     });
-    const rock = MeshBuilder.CreatePolyhedron(`fallback-rock-${cover.id}`, { type: 1, size: 2.2 }, scene);
+    const rock = MeshBuilder.CreateIcoSphere(
+      `fallback-rock-${cover.id}`,
+      { radius: 1.85, subdivisions: 2 },
+      scene
+    );
     rock.parent = root;
     rock.position.y = 1.05;
     rock.material = fallbackMat;
@@ -240,43 +243,4 @@ export function buildCoverRigCustom(
   };
 }
 
-export function buildGroundVegetationScatter(
-  level: LevelConfig,
-  sampleHeight: (x: number, z: number) => number,
-  scene: Scene
-): TransformNode {
-  const root = new TransformNode(`vegetation-scatter-${level.id}`, scene);
-  const grassMat = new PBRMaterial(`scatter-grass-${level.id}`, scene);
-  grassMat.albedoColor =
-    level.biome === 'snow'
-      ? new Color3(0.58, 0.68, 0.76)
-      : level.biome === 'sand'
-        ? new Color3(0.62, 0.54, 0.35)
-        : new Color3(0.22, 0.45, 0.22);
-  grassMat.roughness = 0.95;
-
-  const count = 60;
-  for (let i = 0; i < count; i++) {
-    const rx = (seededRandom(level.seed, i * 11 + 1) - 0.5) * (level.width - 15);
-    const rz = (seededRandom(level.seed, i * 11 + 2) - 0.5) * (level.depth - 15);
-    if (Math.abs(rz) < 5 || Math.abs(Math.abs(rx) - 46) < 8 || Math.abs(Math.abs(rx) - 68) < 8) {
-      continue;
-    }
-    const ry = sampleHeight(rx, rz);
-    if (ry < level.waterLevel + 0.4) continue;
-
-    const tuft = MeshBuilder.CreateCylinder(
-      `tuft-${i}`,
-      { diameterTop: 0.01, diameterBottom: 0.55, height: 0.65, tessellation: 5 },
-      scene
-    );
-    tuft.parent = root;
-    tuft.position.set(rx, ry + 0.3, rz);
-    tuft.scaling.setAll(0.6 + seededRandom(level.seed, i) * 0.7);
-    tuft.isPickable = false;
-    tuft.material = grassMat;
-  }
-  return root;
-}
-
-export type { BiomeType };
+export type BiomeType = BiomeKind;

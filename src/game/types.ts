@@ -155,6 +155,7 @@ export interface GraphicsSettings {
   waterReflectionSize: 256 | 512 | 1024;
   renderScale: number; // 0.5 .. 1.0
   sharpen: boolean;
+  edgeDetection?: boolean;
 }
 
 export interface RenderPipelineDiagnostics {
@@ -182,6 +183,7 @@ export interface RenderPipelineDiagnostics {
   waterReflectionSize: number;
   shadowEnabled: boolean;
   shadowMapSize: number;
+  edgeDetectionEnabled?: boolean;
 }
 
 export interface MatchStats {

@@ -5,7 +5,9 @@ import { computeCloudVisualParams } from '../atmosphere/CloudSystem';
 import { computeSkyPalette } from '../atmosphere/SkyManager';
 import { computeSunProfile } from '../atmosphere/SunSystem';
 import { getBiomeTreeSpecies, isScenicPlacementSafe } from '../nature/NatureManager';
+import { computeGrassLodFactor } from '../nature/GrassSystem';
 import { computeSeasonalNaturePalette } from '../nature/NatureMaterials';
+import { computeDistanceLodBand } from '../performance/EnvironmentLOD';
 import type { CoverObject } from '../types';
 import { computeAtmosphericFogParams } from '../weather/FogSystem';
 import {
@@ -148,3 +150,23 @@ test('Phase 4 NatureMaterials seasonal shifts & NatureManager safe placement rul
   assert.equal(getBiomeTreeSpecies('sand', 1), 'broadleaf');
   assert.equal(getBiomeTreeSpecies('snow', 2), 'spruce');
 });
+
+test('EnvironmentLOD & GrassSystem: multi-tier distance bands and smooth density thinning', () => {
+  assert.equal(computeDistanceLodBand(20 * 20, 100, 200, 1.0), 'near');
+  assert.equal(computeDistanceLodBand(80 * 80, 100, 200, 1.0), 'mid');
+  assert.equal(computeDistanceLodBand(150 * 150, 100, 200, 1.0), 'far');
+  assert.equal(computeDistanceLodBand(220 * 220, 100, 200, 1.0), 'culled');
+  assert.equal(computeDistanceLodBand(220 * 220, 100, 200, 1.5), 'far');
+
+  const midSq = 100 * 100;
+  const farSq = 160 * 160;
+  assert.equal(computeGrassLodFactor(50 * 50, midSq, farSq, 3), 1);
+  assert.equal(computeGrassLodFactor(165 * 165, midSq, farSq, 0), 0);
+
+  // Outer band smoothly tapers even indices and culls odd indices after 35% of outer transition
+  const outerSq = 145 * 145;
+  assert.equal(computeGrassLodFactor(outerSq, midSq, farSq, 1), 0);
+  const kept = computeGrassLodFactor(outerSq, midSq, farSq, 0);
+  assert.ok(kept > 0.2 && kept < 1.0);
+});
+

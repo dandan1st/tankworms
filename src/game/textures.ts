@@ -1,31 +1,6 @@
 import { DynamicTexture, Scene, Texture } from '@babylonjs/core';
 import type { TankLivery } from './types';
 
-// Exact local generated PBR assets from Phase 1
-export const ASSET_TEXTURES = {
-  grass: '/src/assets/images/tex_terrain_grass_1796050805991.jpg',
-  sand: '/src/assets/images/tex_terrain_sand_1796050807543.jpg',
-  snow: '/src/assets/images/tex_terrain_snow_1796050806648.jpg',
-  armor: '/src/assets/images/tex_armor_metal_1796050807520.jpg',
-  concrete: '/src/assets/images/tex_concrete_bunker_1796050808173.jpg',
-} as const;
-
-export function createLoadedTexture(
-  url: string,
-  scene: Scene,
-  uScale = 1,
-  vScale = 1,
-  anisotropy = 8
-): Texture {
-  const tex = new Texture(url, scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
-  tex.wrapU = Texture.WRAP_ADDRESSMODE;
-  tex.wrapV = Texture.WRAP_ADDRESSMODE;
-  tex.uScale = uScale;
-  tex.vScale = vScale;
-  tex.anisotropicFilteringLevel = anisotropy;
-  return tex;
-}
-
 export function createTankLiveryTexture(
   livery: TankLivery,
   scene: Scene,

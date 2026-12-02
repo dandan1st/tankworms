@@ -30,8 +30,29 @@ function seededRandom(seed: number, index: number): number {
 }
 
 /**
- * Builds a single 7-blade arched grass clump geometry (~42 triangles) with vertex-color
- * root-to-tip shading so ThinInstances blend naturally into the terrain.
+ * Pure LOD density & scale falloff helper for ThinInstance grass tufts.
+ * Smoothly thins distant tufts and tapers height before culling at farDist.
+ */
+export function computeGrassLodFactor(
+  distSq: number,
+  midDistSq: number,
+  farDistSq: number,
+  instanceIndex: number
+): number {
+  if (distSq >= farDistSq) return 0;
+  if (distSq <= midDistSq) return 1;
+
+  const t = (distSq - midDistSq) / Math.max(1, farDistSq - midDistSq);
+  // Deterministic density thinning in the outer band (keeps 50% -> 25% of tufts smoothly)
+  if (t > 0.35 && instanceIndex % 2 === 1) return 0;
+  if (t > 0.7 && instanceIndex % 4 === 2) return 0;
+  return Math.max(0.22, 1 - t * 0.72);
+}
+
+/**
+ * Builds a lush 11-blade curved 3-segment grass clump (~55 triangles) with arched
+ * blade profiles, varied widths/heights, outward-blended normals, and root-to-tip
+ * vertex-color shading so ThinInstances integrate seamlessly into the terrain.
  */
 function buildGrassClumpMesh(scene: Scene, materials: NatureMaterials): Mesh {
   const positions: number[] = [];
@@ -39,52 +60,89 @@ function buildGrassClumpMesh(scene: Scene, materials: NatureMaterials): Mesh {
   const colors: number[] = [];
   const indices: number[] = [];
 
-  const bladeCount = 7;
+  const bladeCount = 11;
   let vertOffset = 0;
 
   for (let b = 0; b < bladeCount; b++) {
-    const r = seededRandom(77, b * 13 + 1);
-    const angle = (b / bladeCount) * Math.PI * 2 + r * 0.5;
-    const ox = Math.cos(angle) * (b === 0 ? 0 : 0.14 + r * 0.1);
-    const oz = Math.sin(angle) * (b === 0 ? 0 : 0.14 + r * 0.1);
+    const r = seededRandom(77, b * 17 + 1);
+    const r2 = seededRandom(93, b * 19 + 5);
+    const angle = (b / bladeCount) * Math.PI * 2 + (r - 0.5) * 0.48;
+    const radialOffset = b < 2 ? 0.04 + r * 0.05 : 0.12 + r * 0.16;
+    const ox = Math.cos(angle) * radialOffset;
+    const oz = Math.sin(angle) * radialOffset;
 
-    const bladeW = 0.08 + r * 0.04;
-    const bladeH = 0.56 + r * 0.34;
-    const lean = 0.16 + r * 0.18;
+    const bladeW = 0.065 + r2 * 0.045;
+    const bladeH = (b < 3 ? 0.68 : 0.48) + r * 0.42;
+    const lean = 0.22 + r2 * 0.26;
+    const curveDrop = 0.06 + r * 0.07;
 
     const dx = -Math.sin(angle) * bladeW;
     const dz = Math.cos(angle) * bladeW;
     const lx = Math.cos(angle) * lean;
     const lz = Math.sin(angle) * lean;
 
-    // Root left, root right, mid left, mid right, tip
+    // 4 vertical stations: root (0), lower-mid (0.36), upper-mid (0.72), tip (1.0)
+    const p0x = ox - dx;
+    const p0z = oz - dz;
+    const p1x = ox + dx;
+    const p1z = oz + dz;
+
+    const m1x = ox + lx * 0.16;
+    const m1z = oz + lz * 0.16;
+    const m1y = bladeH * 0.36;
+    const w1 = 0.84;
+
+    const m2x = ox + lx * 0.54;
+    const m2z = oz + lz * 0.54;
+    const m2y = bladeH * 0.72 - curveDrop * 0.35;
+    const w2 = 0.48;
+
+    const tipX = ox + lx;
+    const tipZ = oz + lz;
+    const tipY = bladeH - curveDrop;
+
     positions.push(
-      ox - dx, 0, oz - dz,
-      ox + dx, 0, oz + dz,
-      ox - dx * 0.65 + lx * 0.45, bladeH * 0.55, oz - dz * 0.65 + lz * 0.45,
-      ox + dx * 0.65 + lx * 0.45, bladeH * 0.55, oz + dz * 0.65 + lz * 0.45,
-      ox + lx, bladeH, oz + lz
+      p0x, 0, p0z,
+      p1x, 0, p1z,
+      m1x - dx * w1, m1y, m1z - dz * w1,
+      m1x + dx * w1, m1y, m1z + dz * w1,
+      m2x - dx * w2, m2y, m2z - dz * w2,
+      m2x + dx * w2, m2y, m2z + dz * w2,
+      tipX, tipY, tipZ
     );
 
-    for (let k = 0; k < 5; k++) {
-      normals.push(0, 1, 0);
+    // Outward-tilted smooth normals for natural backlit rim & skylight catch
+    const nxBase = Math.cos(angle) * 0.32;
+    const nzBase = Math.sin(angle) * 0.32;
+    const nLen0 = Math.hypot(nxBase, 0.94, nzBase);
+    const nLenTip = Math.hypot(nxBase * 1.4, 0.85, nzBase * 1.4);
+
+    for (let k = 0; k < 4; k++) {
+      normals.push(nxBase / nLen0, 0.94 / nLen0, nzBase / nLen0);
+    }
+    for (let k = 0; k < 3; k++) {
+      normals.push((nxBase * 1.4) / nLenTip, 0.85 / nLenTip, (nzBase * 1.4) / nLenTip);
     }
 
-    // Darken base for ambient contact grounding, brighten tip
+    // Root ambient occlusion -> vibrant sunlit upper blade
     colors.push(
-      0.48, 0.5, 0.45, 1,
-      0.48, 0.5, 0.45, 1,
-      0.82, 0.85, 0.78, 1,
-      0.82, 0.85, 0.78, 1,
-      1.0, 1.0, 0.96, 1
+      0.42, 0.45, 0.4, 1,
+      0.42, 0.45, 0.4, 1,
+      0.66, 0.7, 0.62, 1,
+      0.66, 0.7, 0.62, 1,
+      0.88, 0.91, 0.84, 1,
+      0.88, 0.91, 0.84, 1,
+      1.0, 1.0, 0.95, 1
     );
 
     indices.push(
       vertOffset + 0, vertOffset + 1, vertOffset + 2,
       vertOffset + 1, vertOffset + 3, vertOffset + 2,
-      vertOffset + 2, vertOffset + 3, vertOffset + 4
+      vertOffset + 2, vertOffset + 3, vertOffset + 4,
+      vertOffset + 3, vertOffset + 5, vertOffset + 4,
+      vertOffset + 4, vertOffset + 5, vertOffset + 6
     );
-    vertOffset += 5;
+    vertOffset += 7;
   }
 
   const vd = new VertexData();
@@ -154,7 +212,7 @@ export class GrassSystem {
     if (this.placements.length === 0) return;
     for (let i = 0; i < this.placements.length; i++) {
       const p = this.placements[i];
-      const v = 0.84 + p.tint * 0.32;
+      const v = 0.82 + p.tint * 0.34;
       const o = i * 4;
       this.colorBuffer[o] = Math.min(1, palette.grassTip[0] * v);
       this.colorBuffer[o + 1] = Math.min(1, palette.grassTip[1] * v);
@@ -164,7 +222,12 @@ export class GrassSystem {
     this.mesh.thinInstanceSetBuffer('color', this.colorBuffer, 4, true);
   }
 
-  public carveRadius(cx: number, cz: number, radius: number, sampleHeight: (x: number, z: number) => number): void {
+  public carveRadius(
+    cx: number,
+    cz: number,
+    radius: number,
+    sampleHeight: (x: number, z: number) => number
+  ): void {
     const r2 = radius * radius;
     let changed = false;
     for (let i = 0; i < this.placements.length; i++) {
@@ -212,12 +275,14 @@ export class GrassSystem {
     camX: number,
     camZ: number
   ): void {
-    const baseFar = this.qualityTier === 'low' ? 115 : this.qualityTier === 'ultra' ? 210 : 155;
+    const baseFar = this.qualityTier === 'low' ? 120 : this.qualityTier === 'ultra' ? 220 : 165;
     const farDist = baseFar * this.lodDistanceScale;
     const farDistSq = farDist * farDist;
-    const nearDistSq = 78 * 78 * this.lodDistanceScale * this.lodDistanceScale;
+    const midDist = farDist * 0.68;
+    const midDistSq = midDist * midDist;
+    const nearDistSq = 82 * 82 * this.lodDistanceScale * this.lodDistanceScale;
     const windSpeed = Math.hypot(windX, windZ);
-    const windBend = Math.min(0.42, windSpeed * 0.028);
+    const windBend = Math.min(0.45, windSpeed * 0.03);
 
     for (let i = 0; i < this.placements.length; i++) {
       const p = this.placements[i];
@@ -234,8 +299,10 @@ export class GrassSystem {
       const dz = p.z - camZ;
       const distSq = dx * dx + dz * dz;
 
-      // Distance-based LOD culling
-      if (distSq > farDistSq && camZ !== 1000) {
+      const lodFactor =
+        camZ === 1000 ? 1 : computeGrassLodFactor(distSq, midDistSq, farDistSq, i);
+
+      if (lodFactor <= 0.001) {
         this.scaleScratch.set(0, 0, 0);
         this.posScratch.set(p.x, p.y, p.z);
         this.rotScratch.set(0, 0, 0, 1);
@@ -244,13 +311,17 @@ export class GrassSystem {
         continue;
       }
 
-      const swayAmp = distSq < nearDistSq ? 0.08 + windSpeed * 0.012 : 0.03;
-      const gust = Math.sin(time * (2.2 + windSpeed * 0.14) + p.phase) * swayAmp;
-      const tiltZ = -(windBend * 0.75 + gust);
-      const tiltX = (windZ * 0.015) + Math.cos(time * 1.9 + p.phase) * swayAmp * 0.4;
+      const swayAmp = distSq < nearDistSq ? 0.09 + windSpeed * 0.013 : 0.035;
+      const gustWave = Math.sin(time * (2.3 + windSpeed * 0.15) + p.phase + p.x * 0.09) * swayAmp;
+      const tiltZ = -(windBend * 0.78 + gustWave);
+      const tiltX = windZ * 0.016 + Math.cos(time * 1.9 + p.phase) * swayAmp * 0.42;
 
-      this.scaleScratch.set(p.scaleX, p.scaleY * this.heightScaleMultiplier, p.scaleZ);
-      this.posScratch.set(p.x, p.y - 0.03, p.z);
+      this.scaleScratch.set(
+        p.scaleX * (0.85 + 0.15 * lodFactor),
+        p.scaleY * this.heightScaleMultiplier * lodFactor,
+        p.scaleZ * (0.85 + 0.15 * lodFactor)
+      );
+      this.posScratch.set(p.x, p.y - 0.04, p.z);
       Quaternion.RotationYawPitchRollToRef(p.rotY, tiltX, tiltZ, this.rotScratch);
       Matrix.ComposeToRef(this.scaleScratch, this.rotScratch, this.posScratch, this.matScratch);
       this.matScratch.copyToArray(this.matrixBuffer, i * 16);

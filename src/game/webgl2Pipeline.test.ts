@@ -11,6 +11,7 @@ import {
   qualityProfileToGraphicsSettings,
 } from './performance/EnvironmentQuality';
 import { createWorldConfig } from './world/WorldConfig';
+import { resolveProceduralTextureSize } from './graphics/procedural/ProceduralTextureFactory';
 import type { GraphicsSettings } from './types';
 
 const HIGH_PROFILE_GRAPHICS = qualityProfileToGraphicsSettings('high', false);
@@ -214,3 +215,30 @@ test('webgl2Pipeline: inspectWebGL2Capabilities extracts Babylon Engine WebGL2 c
   assert.equal(caps.maxMSAASamples, 4);
   assert.equal(caps.maxAnisotropy, 16);
 });
+
+test('webgl2Pipeline & ProceduralTextureFactory: texture size scaling and opt-in edgeDetection gating', () => {
+  assert.equal(resolveProceduralTextureSize('low', false), 256);
+  assert.equal(resolveProceduralTextureSize('high', true), 256);
+  assert.equal(resolveProceduralTextureSize('medium', false), 512);
+  assert.equal(resolveProceduralTextureSize('ultra', false), 512);
+
+  // Off by default on High/Ultra
+  const highDefault = resolveWebGL2RenderConfig(HIGH_PROFILE_GRAPHICS, makeCaps());
+  assert.equal(highDefault.edgeDetection, false);
+
+  // Respects explicit opt-in on hardware MRT
+  const edgeOn = resolveWebGL2RenderConfig(
+    { ...HIGH_PROFILE_GRAPHICS, edgeDetection: true },
+    makeCaps()
+  );
+  assert.equal(edgeOn.edgeDetection, true);
+  assert.equal(edgeOn.resolvedSettings.edgeDetection, true);
+
+  // Disabled on software renderer or missing MRT
+  const edgeSw = resolveWebGL2RenderConfig(
+    { ...HIGH_PROFILE_GRAPHICS, edgeDetection: true },
+    makeCaps({ isSoftwareRenderer: true })
+  );
+  assert.equal(edgeSw.edgeDetection, false);
+});
+
