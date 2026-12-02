@@ -22,6 +22,27 @@ function seededRandom(seed: number, index: number): number {
   return x - Math.floor(x);
 }
 
+const coverMaterialCache = new WeakMap<Scene, Map<string, PBRMaterial>>();
+
+function getSharedCoverMaterial(
+  scene: Scene,
+  key: string,
+  create: () => PBRMaterial
+): PBRMaterial {
+  let map = coverMaterialCache.get(scene);
+  if (!map) {
+    map = new Map<string, PBRMaterial>();
+    coverMaterialCache.set(scene, map);
+  }
+  const existing = map.get(key);
+  if (existing && scene.materials.includes(existing)) {
+    return existing;
+  }
+  const created = create();
+  map.set(key, created);
+  return created;
+}
+
 export function buildCoverRigCustom(
   cover: CoverObject,
   level: LevelConfig,
@@ -37,23 +58,31 @@ export function buildCoverRigCustom(
 
   const meshes: Mesh[] = [];
   let crownNode: TransformNode | null = null;
+  const isStaticCover = cover.kind !== 'tree';
   const register = (m: Mesh) => {
     m.receiveShadows = true;
     shadowGenerator?.addShadowCaster(m);
+    if (isStaticCover) {
+      m.computeWorldMatrix(true);
+      m.freezeWorldMatrix();
+    }
     meshes.push(m);
   };
 
   if (cover.kind === 'bunker') {
-    const mat = new PBRMaterial(`bunker-mat-${cover.id}`, scene);
-    mat.albedoTexture = concreteTex;
-    mat.albedoColor =
-      level.biome === 'sand'
-        ? new Color3(0.86, 0.79, 0.68)
-        : level.biome === 'snow'
-          ? new Color3(0.84, 0.88, 0.92)
-          : new Color3(0.74, 0.75, 0.73);
-    mat.metallic = 0.08;
-    mat.roughness = 0.86;
+    const mat = getSharedCoverMaterial(scene, `bunker-${level.biome}`, () => {
+      const m = new PBRMaterial(`bunker-mat-${level.biome}`, scene);
+      m.albedoTexture = concreteTex;
+      m.albedoColor =
+        level.biome === 'sand'
+          ? new Color3(0.86, 0.79, 0.68)
+          : level.biome === 'snow'
+            ? new Color3(0.84, 0.88, 0.92)
+            : new Color3(0.74, 0.75, 0.73);
+      m.metallic = 0.08;
+      m.roughness = 0.86;
+      return m;
+    });
 
     const base = MeshBuilder.CreateBox(
       `bunker-base-${cover.id}`,
@@ -75,11 +104,14 @@ export function buildCoverRigCustom(
     roof.material = mat;
     register(roof);
   } else if (cover.kind === 'sandbags') {
-    const bagMat = new PBRMaterial(`bag-mat-${cover.id}`, scene);
-    bagMat.albedoColor =
-      level.biome === 'snow' ? new Color3(0.68, 0.72, 0.74) : new Color3(0.66, 0.58, 0.42);
-    bagMat.metallic = 0.02;
-    bagMat.roughness = 0.94;
+    const bagMat = getSharedCoverMaterial(scene, `sandbags-${level.biome}`, () => {
+      const m = new PBRMaterial(`bag-mat-${level.biome}`, scene);
+      m.albedoColor =
+        level.biome === 'snow' ? new Color3(0.68, 0.72, 0.74) : new Color3(0.66, 0.58, 0.42);
+      m.metallic = 0.02;
+      m.roughness = 0.94;
+      return m;
+    });
 
     for (let row = 0; row < 3; row++) {
       for (let col = -1; col <= 1; col++) {
@@ -99,10 +131,13 @@ export function buildCoverRigCustom(
       }
     }
   } else if (cover.kind === 'crate') {
-    const woodMat = new PBRMaterial(`crate-mat-${cover.id}`, scene);
-    woodMat.albedoColor = new Color3(0.42, 0.35, 0.24);
-    woodMat.metallic = 0.15;
-    woodMat.roughness = 0.78;
+    const woodMat = getSharedCoverMaterial(scene, 'crate-wood', () => {
+      const m = new PBRMaterial('crate-mat-shared', scene);
+      m.albedoColor = new Color3(0.42, 0.35, 0.24);
+      m.metallic = 0.15;
+      m.roughness = 0.78;
+      return m;
+    });
 
     const box = MeshBuilder.CreateBox(
       `crate-${cover.id}`,
@@ -114,10 +149,13 @@ export function buildCoverRigCustom(
     box.material = woodMat;
     register(box);
 
-    const bandMat = new PBRMaterial(`crate-band-${cover.id}`, scene);
-    bandMat.albedoColor = new Color3(0.85, 0.56, 0.14);
-    bandMat.metallic = 0.5;
-    bandMat.roughness = 0.45;
+    const bandMat = getSharedCoverMaterial(scene, 'crate-band', () => {
+      const m = new PBRMaterial('crate-band-shared', scene);
+      m.albedoColor = new Color3(0.85, 0.56, 0.14);
+      m.metallic = 0.5;
+      m.roughness = 0.45;
+      return m;
+    });
     const band = MeshBuilder.CreateBox(
       `crate-band-${cover.id}`,
       { width: 2.16, height: 0.24, depth: 2.26 },
@@ -167,18 +205,23 @@ export function buildCoverRigCustom(
     );
     rockMesh.parent = root;
     rockMesh.position.y = level.biome === 'sand' ? 0.2 : 1.05;
+    rockMesh.computeWorldMatrix(true);
+    rockMesh.freezeWorldMatrix();
     meshes.push(rockMesh);
   } else {
     // Lightweight fallback if called without NatureMaterials
-    const fallbackMat = new PBRMaterial(`fallback-cover-mat-${cover.id}`, scene);
-    fallbackMat.albedoTexture = concreteTex;
-    fallbackMat.albedoColor =
-      level.biome === 'sand'
-        ? new Color3(0.76, 0.58, 0.4)
-        : level.biome === 'snow'
-          ? new Color3(0.62, 0.68, 0.76)
-          : new Color3(0.45, 0.48, 0.44);
-    fallbackMat.roughness = 0.88;
+    const fallbackMat = getSharedCoverMaterial(scene, `fallback-${level.biome}`, () => {
+      const m = new PBRMaterial(`fallback-cover-mat-${level.biome}`, scene);
+      m.albedoTexture = concreteTex;
+      m.albedoColor =
+        level.biome === 'sand'
+          ? new Color3(0.76, 0.58, 0.4)
+          : level.biome === 'snow'
+            ? new Color3(0.62, 0.68, 0.76)
+            : new Color3(0.45, 0.48, 0.44);
+      m.roughness = 0.88;
+      return m;
+    });
     const rock = MeshBuilder.CreatePolyhedron(`fallback-rock-${cover.id}`, { type: 1, size: 2.2 }, scene);
     rock.parent = root;
     rock.position.y = 1.05;

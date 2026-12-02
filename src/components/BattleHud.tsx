@@ -297,6 +297,7 @@ export function BattleHud({
           environment={hud.environment}
           studioConfig={hud.studioConfig}
           diagnostics={hud.diagnostics}
+          renderDiagnostics={hud.renderDiagnostics}
           freeCameraActive={hud.freeCameraActive}
           qualityTier={hud.qualityTier}
           onSetWeatherPreset={onSetWeatherPreset}

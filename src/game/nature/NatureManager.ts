@@ -188,7 +188,7 @@ export class NatureManager {
     this.level = level;
     this.qualityTier = config.qualityTier;
     this.lastWeather = initialWeather;
-    this.materials = new NatureMaterials(scene, level.biome, initialWeather);
+    this.materials = new NatureMaterials(scene, level.biome, initialWeather, config.anisotropy);
     this.lastStructuralKey = buildNatureStructuralKey(config, natureStudio);
 
     this.populateAll(config, covers, sampleHeight, sampleNormalY, natureStudio);
@@ -367,6 +367,7 @@ export class NatureManager {
 
       template.trunkMesh.thinInstanceSetBuffer('matrix', trunkMatrices, 16, true);
       template.trunkMesh.thinInstanceRefreshBoundingInfo(false);
+      template.trunkMesh.freezeWorldMatrix();
 
       if (template.crownMesh) {
         template.crownMesh.thinInstanceSetBuffer('matrix', crownMatrices, 16, false);
@@ -472,6 +473,7 @@ export class NatureManager {
       mesh.thinInstanceSetBuffer('matrix', new Float32Array(matrices), 16, true);
       mesh.thinInstanceSetBuffer('color', new Float32Array(colors), 4, true);
       mesh.thinInstanceRefreshBoundingInfo(false);
+      mesh.freezeWorldMatrix();
       return { mesh, count: placed };
     };
 
@@ -659,6 +661,7 @@ export class NatureManager {
 
   public applyQualityConfig(config: WorldConfig): void {
     this.qualityTier = config.qualityTier;
+    this.materials.applyQualityConfig(config.anisotropy);
     this.grassSystem?.applyQualityConfig(config);
   }
 

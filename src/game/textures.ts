@@ -14,20 +14,31 @@ export function createLoadedTexture(
   url: string,
   scene: Scene,
   uScale = 1,
-  vScale = 1
+  vScale = 1,
+  anisotropy = 8
 ): Texture {
   const tex = new Texture(url, scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
   tex.wrapU = Texture.WRAP_ADDRESSMODE;
   tex.wrapV = Texture.WRAP_ADDRESSMODE;
   tex.uScale = uScale;
   tex.vScale = vScale;
-  tex.anisotropicFilteringLevel = 8;
+  tex.anisotropicFilteringLevel = anisotropy;
   return tex;
 }
 
-export function createTankLiveryTexture(livery: TankLivery, scene: Scene): DynamicTexture {
+export function createTankLiveryTexture(
+  livery: TankLivery,
+  scene: Scene,
+  anisotropy = 8
+): DynamicTexture {
   const size = 512;
-  const dt = new DynamicTexture(`livery-${livery.id}-${Date.now()}`, size, scene, true);
+  const dt = new DynamicTexture(
+    `livery-${livery.id}-${Date.now()}`,
+    size,
+    scene,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE
+  );
   const ctx = dt.getContext();
 
   // Base hull paint
@@ -102,12 +113,23 @@ export function createTankLiveryTexture(livery: TankLivery, scene: Scene): Dynam
   dt.update();
   dt.wrapU = Texture.WRAP_ADDRESSMODE;
   dt.wrapV = Texture.WRAP_ADDRESSMODE;
+  dt.anisotropicFilteringLevel = anisotropy;
   return dt;
 }
 
-export function createProceduralNormalMap(scene: Scene, seed = 1): DynamicTexture {
+export function createProceduralNormalMap(
+  scene: Scene,
+  seed = 1,
+  anisotropy = 8
+): DynamicTexture {
   const size = 256;
-  const dt = new DynamicTexture(`normal-${seed}`, size, scene, false);
+  const dt = new DynamicTexture(
+    `normal-${seed}`,
+    size,
+    scene,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE
+  );
   const ctx = dt.getContext();
   const imgData = ctx.getImageData(0, 0, size, size);
   const data = imgData.data;
@@ -150,5 +172,6 @@ export function createProceduralNormalMap(scene: Scene, seed = 1): DynamicTextur
   dt.wrapV = Texture.WRAP_ADDRESSMODE;
   dt.uScale = 14;
   dt.vScale = 7;
+  dt.anisotropicFilteringLevel = anisotropy;
   return dt;
 }

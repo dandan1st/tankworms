@@ -66,7 +66,11 @@ import type {
   FullStudioPresetPayload,
 } from './world/StudioConfig';
 import type { WorldQualityTier } from './world/WorldConfig';
-import { qualityProfileToGraphicsSettings } from './performance/EnvironmentQuality';
+import {
+  detectMatchingQualityTier,
+  getEnvironmentQualityProfile,
+  qualityProfileToGraphicsSettings,
+} from './performance/EnvironmentQuality';
 import {
   applyWebGL2RenderingPipeline,
   createWebGL2Engine,
@@ -87,6 +91,7 @@ import {
   type HudSnapshot,
   type LevelConfig,
   type MatchStats,
+  type RenderPipelineDiagnostics,
   type SmokeZone,
   type TankLivery,
   type TankState,
@@ -215,14 +220,7 @@ export class BattlefieldController {
   private weather: WeatherState;
   private cameraMode: CameraMode = 'dynamic';
   private trackProjectile = true;
-  private graphics: GraphicsSettings = {
-    shadows: true,
-    ssao: true,
-    bloom: true,
-    motionBlur: true,
-    rayTracedReflections: true,
-    renderScale: 1,
-  };
+  private graphics: GraphicsSettings = qualityProfileToGraphicsSettings('high', false);
 
   private playerLivery: TankLivery;
   private playerUpgrades: TankUpgrades;
@@ -302,16 +300,14 @@ export class BattlefieldController {
       probe.rendererName
     );
 
+    const initialProfile = getEnvironmentQualityProfile(
+      this.isSoftwareGl ? 'low' : 'high',
+      this.isSoftwareGl
+    );
+    this.graphics = qualityProfileToGraphicsSettings(initialProfile, this.isSoftwareGl);
+
     if (this.isSoftwareGl) {
       this.engine.setHardwareScalingLevel(1.5);
-      this.graphics = {
-        shadows: true,
-        ssao: false,
-        bloom: false,
-        motionBlur: false,
-        rayTracedReflections: false,
-        renderScale: 1,
-      };
     }
 
     if (this.disposed) {
@@ -341,6 +337,9 @@ export class BattlefieldController {
 
     this.resizeObserver = new ResizeObserver(() => {
       this.engine?.resize();
+      if (this.phase === 'paused') {
+        this.emitHud();
+      }
     });
     this.resizeObserver.observe(this.canvas);
 
@@ -393,19 +392,28 @@ export class BattlefieldController {
       this.hemiLight.groundColor = new Color3(0.28, 0.34, 0.25);
     }
 
+    const profile = getEnvironmentQualityProfile(
+      this.isSoftwareGl ? 'low' : 'high',
+      this.isSoftwareGl
+    );
     this.sunLight = new DirectionalLight('sun-key', new Vector3(-0.5, -0.75, 0.4), this.scene);
     this.sunLight.position = new Vector3(65, 95, -55);
     this.sunLight.intensity = this.level.sunIntensity * 1.12;
     this.sunLight.shadowMinZ = 10;
-    this.sunLight.shadowMaxZ = 280;
+    this.sunLight.shadowMaxZ = profile.shadowDistance;
+    this.currentShadowDistance = profile.shadowDistance;
 
-    const desiredShadowSize = this.isSoftwareGl ? 512 : 2048;
-    const shadowMapSize = Math.min(desiredShadowSize, this.webgl2Caps.maxTextureSize);
+    const shadowMapSize = Math.min(profile.shadowMapSize, this.webgl2Caps.maxTextureSize);
+    this.currentShadowMapSize = shadowMapSize;
+    this.currentShadowSoftness = profile.shadowSoftness;
     this.shadowGenerator = new ShadowGenerator(shadowMapSize, this.sunLight);
     this.shadowGenerator.usePercentageCloserFiltering = !this.isSoftwareGl;
-    this.shadowGenerator.filteringQuality = this.isSoftwareGl
-      ? ShadowGenerator.QUALITY_LOW
-      : ShadowGenerator.QUALITY_MEDIUM;
+    this.shadowGenerator.filteringQuality =
+      this.isSoftwareGl || profile.shadowSoftness < 0.6
+        ? ShadowGenerator.QUALITY_LOW
+        : profile.shadowSoftness > 1.2
+          ? ShadowGenerator.QUALITY_HIGH
+          : ShadowGenerator.QUALITY_MEDIUM;
     this.shadowGenerator.bias = 0.0006;
     this.shadowGenerator.normalBias = 0.02;
 
@@ -417,9 +425,24 @@ export class BattlefieldController {
 
   private setupSharedTextures() {
     if (!this.scene) return;
-    this.armorTex = createLoadedTexture(ASSET_TEXTURES.armor, this.scene, 2, 2);
-    this.concreteTex = createLoadedTexture(ASSET_TEXTURES.concrete, this.scene, 2, 2);
-    this.terrainNormalTex = createProceduralNormalMap(this.scene, 11);
+    const anisotropy = this.worldController?.getConfig().anisotropy ?? (this.isSoftwareGl ? 2 : 8);
+    this.armorTex = createLoadedTexture(ASSET_TEXTURES.armor, this.scene, 2, 2, anisotropy);
+    this.concreteTex = createLoadedTexture(ASSET_TEXTURES.concrete, this.scene, 2, 2, anisotropy);
+    this.terrainNormalTex = createProceduralNormalMap(this.scene, 11, anisotropy);
+  }
+
+  private syncTextureAnisotropy(anisotropy: number) {
+    if (this.armorTex) this.armorTex.anisotropicFilteringLevel = anisotropy;
+    if (this.concreteTex) this.concreteTex.anisotropicFilteringLevel = anisotropy;
+    if (this.terrainNormalTex) this.terrainNormalTex.anisotropicFilteringLevel = anisotropy;
+    if (this.terrainMat?.albedoTexture) {
+      this.terrainMat.albedoTexture.anisotropicFilteringLevel = anisotropy;
+    }
+    this.tankRigs.forEach((rig) => {
+      if (rig.hullMaterial.albedoTexture) {
+        rig.hullMaterial.albedoTexture.anisotropicFilteringLevel = anisotropy;
+      }
+    });
   }
 
   private setupPools() {
@@ -583,7 +606,12 @@ export class BattlefieldController {
 
     // Attach active MirrorTexture to rebuilt WaterSystem & GroundEffects puddles
     const activeWaterMat = this.worldController?.getWaterMaterial() ?? null;
-    if (activeWaterMat && this.pipelineHandles.mirrorTexture && this.graphics.rayTracedReflections && !this.isSoftwareGl) {
+    if (
+      activeWaterMat &&
+      this.pipelineHandles.mirrorTexture &&
+      this.graphics.planarWaterReflections &&
+      !this.isSoftwareGl
+    ) {
       this.pipelineHandles.mirrorTexture.mirrorPlane = new Plane(0, -1, 0, this.level.waterLevel);
       activeWaterMat.reflectionTexture = this.pipelineHandles.mirrorTexture;
       this.worldController?.setWaterReflectionTexture(this.pipelineHandles.mirrorTexture);
@@ -647,7 +675,8 @@ export class BattlefieldController {
         : this.level.biome === 'snow'
           ? ASSET_TEXTURES.snow
           : ASSET_TEXTURES.grass;
-    mat.albedoTexture = createLoadedTexture(texUrl, this.scene, 1, 1);
+    const anisotropy = this.worldController?.getConfig().anisotropy ?? (this.isSoftwareGl ? 2 : 8);
+    mat.albedoTexture = createLoadedTexture(texUrl, this.scene, 1, 1, anisotropy);
     mat.bumpTexture = this.terrainNormalTex;
     if (mat.bumpTexture) mat.bumpTexture.level = 0.55;
     mat.metallic = 0.04;
@@ -656,6 +685,8 @@ export class BattlefieldController {
     this.terrainMat = mat;
 
     this.recomputeTerrainColorsAndNormals();
+    mesh.computeWorldMatrix(true);
+    mesh.freezeWorldMatrix();
   }
 
   private recomputeTerrainColorsAndNormals() {
@@ -784,6 +815,49 @@ export class BattlefieldController {
     };
   }
 
+  public getRenderDiagnostics(): RenderPipelineDiagnostics {
+    const matchedTier = detectMatchingQualityTier(this.graphics, this.isSoftwareGl);
+    const drawingBufferWidth = this.engine ? this.engine.getRenderWidth() : this.canvas.width;
+    const drawingBufferHeight = this.engine ? this.engine.getRenderHeight() : this.canvas.height;
+    const cssWidth = this.canvas.clientWidth || drawingBufferWidth;
+    const cssHeight = this.canvas.clientHeight || drawingBufferHeight;
+    const hwScale = this.engine ? this.engine.getHardwareScalingLevel() : 1;
+    const dp = this.pipelineHandles.defaultPipeline;
+    const ssao = this.pipelineHandles.ssaoPipeline;
+    const ssr = this.pipelineHandles.ssrPipeline;
+    const mb = this.pipelineHandles.motionBlur;
+    const mirror = this.pipelineHandles.mirrorTexture;
+
+    return {
+      qualityTier: matchedTier,
+      backend: 'WebGL2',
+      rendererName: this.webgl2Caps.rendererName,
+      isSoftwareRenderer: this.isSoftwareGl,
+      drawingBufferWidth,
+      drawingBufferHeight,
+      cssWidth,
+      cssHeight,
+      devicePixelRatio:
+        this.webgl2Caps.devicePixelRatio ??
+        (typeof window !== 'undefined' ? window.devicePixelRatio : 1),
+      hardwareScalingLevel: Number(hwScale.toFixed(4)),
+      renderScale: this.graphics.renderScale,
+      fxaaEnabled: Boolean(dp?.fxaaEnabled),
+      msaaSamples: dp ? Math.min(4, Math.max(1, dp.samples)) : 1,
+      maxMSAASamples: this.webgl2Caps.maxMSAASamples,
+      motionBlurEnabled: Boolean(mb),
+      ssaoEnabled: Boolean(ssao),
+      ssaoRatio: ssao ? this.graphics.ssaoRatio : 0,
+      bloomEnabled: Boolean(dp?.bloomEnabled),
+      sharpenEnabled: Boolean(dp?.sharpenEnabled),
+      ssrEnabled: Boolean(ssr),
+      planarWaterReflectionsEnabled: Boolean(mirror && this.graphics.planarWaterReflections),
+      waterReflectionSize: mirror ? this.graphics.waterReflectionSize : 0,
+      shadowEnabled: Boolean(this.sunLight?.shadowEnabled),
+      shadowMapSize: this.sunLight?.shadowEnabled ? this.currentShadowMapSize : 0,
+    };
+  }
+
   public setFreeCameraPreview(active: boolean): void {
     if (this.freeCameraActive === active) return;
     this.freeCameraActive = active;
@@ -856,7 +930,9 @@ export class BattlefieldController {
 
   public setQualityTier(tier: WorldQualityTier): void {
     this.worldController?.setQualityTier(tier);
-    const gSettings = qualityProfileToGraphicsSettings(tier, this.isSoftwareGl);
+    const profile = getEnvironmentQualityProfile(tier, this.isSoftwareGl);
+    this.syncTextureAnisotropy(profile.anisotropy);
+    const gSettings = qualityProfileToGraphicsSettings(profile, this.isSoftwareGl);
     this.applyGraphicsSettings(gSettings);
     this.syncShadowGeneratorSettings();
     this.refreshMirrorRenderList();
@@ -871,7 +947,9 @@ export class BattlefieldController {
     const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
     const sampleNY = (x: number, z: number) => sampleTerrainNormal(sampleH, x, z).y;
     this.worldController?.applyFullStudioPreset(payload, this.covers, sampleH, sampleNY);
-    const gSettings = qualityProfileToGraphicsSettings(payload.qualityTier, this.isSoftwareGl);
+    const profile = getEnvironmentQualityProfile(payload.qualityTier, this.isSoftwareGl);
+    this.syncTextureAnisotropy(profile.anisotropy);
+    const gSettings = qualityProfileToGraphicsSettings(profile, this.isSoftwareGl);
     this.applyGraphicsSettings(gSettings);
     this.syncShadowGeneratorSettings();
     this.refreshMirrorRenderList();
@@ -884,15 +962,13 @@ export class BattlefieldController {
     const studio = this.worldController?.getStudioConfig();
     const lighting = studio?.lighting;
     const tier = this.worldController?.getConfig().qualityTier ?? 'high';
-    const defaultRes =
-      tier === 'ultra' ? 4096 : tier === 'high' ? 2048 : tier === 'medium' ? 1024 : 512;
+    const profile = getEnvironmentQualityProfile(tier, this.isSoftwareGl);
     const targetRes = Math.min(
-      lighting?.shadowResolution ?? defaultRes,
+      lighting?.shadowResolution ?? this.graphics.shadowMapSize ?? profile.shadowMapSize,
       this.webgl2Caps.maxTextureSize
-    );
-    const targetSoftness = lighting?.shadowSoftness ?? (tier === 'ultra' ? 1.5 : 1.0);
-    const targetDistance =
-      lighting?.shadowDistance ?? (tier === 'ultra' ? 360 : tier === 'high' ? 280 : 200);
+    ) as 512 | 1024 | 2048 | 4096;
+    const targetSoftness = lighting?.shadowSoftness ?? profile.shadowSoftness;
+    const targetDistance = lighting?.shadowDistance ?? profile.shadowDistance;
 
     if (this.currentShadowDistance !== targetDistance) {
       this.currentShadowDistance = targetDistance;
@@ -905,7 +981,11 @@ export class BattlefieldController {
       this.shadowGenerator = new ShadowGenerator(targetRes, this.sunLight);
       this.shadowGenerator.usePercentageCloserFiltering = true;
       this.shadowGenerator.filteringQuality =
-        targetRes >= 2048 ? ShadowGenerator.QUALITY_HIGH : ShadowGenerator.QUALITY_MEDIUM;
+        targetSoftness > 1.2
+          ? ShadowGenerator.QUALITY_HIGH
+          : targetSoftness < 0.6
+            ? ShadowGenerator.QUALITY_LOW
+            : ShadowGenerator.QUALITY_MEDIUM;
       this.shadowGenerator.bias = 0.0006;
       this.shadowGenerator.normalBias = 0.02;
 
@@ -970,6 +1050,8 @@ export class BattlefieldController {
     );
     this.graphics = { ...config.resolvedSettings };
     this.worldController?.setPostPipeline(this.pipelineHandles.defaultPipeline);
+    this.worldController?.setGraphicsBloomEnabled(this.graphics.bloom);
+    this.syncShadowGeneratorSettings();
 
     if (this.tanks.length > 0) {
       this.emitHud();
@@ -1632,7 +1714,12 @@ export class BattlefieldController {
           // Reseat cover onto cratered ground
           c.y = sampleHeightFromGrid(this.heights, this.level, c.x, c.z);
           const rig = this.coverRigs.get(c.id);
-          if (rig) rig.root.position.y = c.y;
+          if (rig) {
+            rig.root.position.y = c.y;
+            for (const m of rig.meshes) {
+              m.computeWorldMatrix(true);
+            }
+          }
         }
       }
     }
@@ -2063,6 +2150,7 @@ export class BattlefieldController {
       muted: soundEngine.muted,
       stats,
       resolvedGraphics: { ...this.graphics },
+      renderDiagnostics: this.getRenderDiagnostics(),
       engineError: this.engineError,
       timeOfDay: this.worldController?.getTimeOfDay() ?? 'daytime',
       weatherPreset: this.worldController?.getWeatherManager().getTargetPreset() ?? 'sunny',

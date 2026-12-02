@@ -5,6 +5,7 @@ import { GameOverModal, PauseModal } from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
 import { BattlefieldController } from './game/babylonScene';
 import { LEVELS } from './game/levels';
+import { qualityProfileToGraphicsSettings } from './game/performance/EnvironmentQuality';
 import {
   LIVERY_PRESETS,
   type AmmoType,
@@ -13,6 +14,7 @@ import {
   type HudSnapshot,
   type TankLivery,
   type TankUpgrades,
+  type WorldQualityTier,
 } from './game/types';
 
 export default function App() {
@@ -28,14 +30,9 @@ export default function App() {
     ballisticsLevel: 1,
   });
   const [showHangar, setShowHangar] = useState(false);
-  const [graphics, setGraphics] = useState<GraphicsSettings>({
-    shadows: true,
-    ssao: true,
-    bloom: true,
-    motionBlur: true,
-    rayTracedReflections: true,
-    renderScale: 1,
-  });
+  const [graphics, setGraphics] = useState<GraphicsSettings>(() =>
+    qualityProfileToGraphicsSettings('high', false)
+  );
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
 
@@ -229,7 +226,13 @@ export default function App() {
         <PauseModal
           graphics={hud.resolvedGraphics ?? graphics}
           engineBackend={hud.engineBackend}
+          qualityTier={hud.qualityTier ?? 'high'}
+          renderDiagnostics={hud.renderDiagnostics}
           onUpdateGraphics={handleUpdateGraphics}
+          onSelectQualityTier={(tier: WorldQualityTier) => {
+            setGraphics(qualityProfileToGraphicsSettings(tier, false));
+            controllerRef.current?.setQualityTier(tier);
+          }}
           onResume={() => {
             controllerRef.current?.setPhase('playing');
             canvasRef.current?.focus();

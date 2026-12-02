@@ -179,44 +179,58 @@ export function computeSeasonalNaturePalette(
   };
 }
 
-function createBarkTexture(scene: Scene): DynamicTexture {
-  const size = 128;
-  const tex = new DynamicTexture('nature-bark-tex', { width: size, height: size }, scene, true);
+function createBarkTexture(scene: Scene, anisotropy = 8): DynamicTexture {
+  const size = 256;
+  const tex = new DynamicTexture(
+    'nature-bark-tex',
+    { width: size, height: size },
+    scene,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE
+  );
   tex.wrapU = Texture.WRAP_ADDRESSMODE;
   tex.wrapV = Texture.WRAP_ADDRESSMODE;
+  tex.anisotropicFilteringLevel = anisotropy;
   const ctx = tex.getContext();
   ctx.fillStyle = '#c8c8c8';
   ctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 64; i++) {
-    const x = (i * 19) % size;
+  for (let i = 0; i < 128; i++) {
+    const x = (i * 23) % size;
     const w = 1 + (i % 3);
     ctx.fillStyle = i % 2 === 0 ? 'rgba(65, 58, 52, 0.38)' : 'rgba(235, 228, 218, 0.25)';
     ctx.fillRect(x, 0, w, size);
   }
-  for (let i = 0; i < 90; i++) {
-    const x = (i * 37) % size;
-    const y = (i * 53) % size;
+  for (let i = 0; i < 180; i++) {
+    const x = (i * 41) % size;
+    const y = (i * 67) % size;
     ctx.fillStyle = 'rgba(40, 34, 28, 0.3)';
-    ctx.fillRect(x, y, 2, 10 + (i % 12));
+    ctx.fillRect(x, y, 2, 12 + (i % 16));
   }
   tex.update();
   return tex;
 }
 
-function createFoliageDetailTexture(scene: Scene): DynamicTexture {
-  const size = 128;
-  const tex = new DynamicTexture('nature-foliage-tex', { width: size, height: size }, scene, true);
+function createFoliageDetailTexture(scene: Scene, anisotropy = 8): DynamicTexture {
+  const size = 256;
+  const tex = new DynamicTexture(
+    'nature-foliage-tex',
+    { width: size, height: size },
+    scene,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE
+  );
   tex.wrapU = Texture.WRAP_ADDRESSMODE;
   tex.wrapV = Texture.WRAP_ADDRESSMODE;
+  tex.anisotropicFilteringLevel = anisotropy;
   const ctx = tex.getContext();
   ctx.fillStyle = '#d4d4d4';
   ctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 240; i++) {
-    const x = (i * 47 + (i % 7) * 5) % size;
-    const y = (i * 73 + (i % 5) * 7) % size;
-    const r = 3 + (i % 6);
+  for (let i = 0; i < 420; i++) {
+    const x = (i * 53 + (i % 7) * 9) % size;
+    const y = (i * 89 + (i % 5) * 11) % size;
+    const r = 3 + (i % 7);
     ctx.fillStyle = i % 3 === 0 ? 'rgba(255,255,255,0.22)' : 'rgba(30,45,25,0.22)';
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -226,20 +240,27 @@ function createFoliageDetailTexture(scene: Scene): DynamicTexture {
   return tex;
 }
 
-function createStoneDetailTexture(scene: Scene): DynamicTexture {
-  const size = 128;
-  const tex = new DynamicTexture('nature-stone-tex', { width: size, height: size }, scene, true);
+function createStoneDetailTexture(scene: Scene, anisotropy = 8): DynamicTexture {
+  const size = 256;
+  const tex = new DynamicTexture(
+    'nature-stone-tex',
+    { width: size, height: size },
+    scene,
+    true,
+    Texture.TRILINEAR_SAMPLINGMODE
+  );
   tex.wrapU = Texture.WRAP_ADDRESSMODE;
   tex.wrapV = Texture.WRAP_ADDRESSMODE;
+  tex.anisotropicFilteringLevel = anisotropy;
   const ctx = tex.getContext();
   ctx.fillStyle = '#cfcfcf';
   ctx.fillRect(0, 0, size, size);
 
-  for (let i = 0; i < 180; i++) {
-    const x = (i * 29) % size;
-    const y = (i * 61) % size;
-    const w = 4 + (i % 14);
-    const h = 2 + (i % 6);
+  for (let i = 0; i < 320; i++) {
+    const x = (i * 37) % size;
+    const y = (i * 79) % size;
+    const w = 5 + (i % 18);
+    const h = 2 + (i % 8);
     ctx.fillStyle = i % 2 === 0 ? 'rgba(60, 58, 55, 0.18)' : 'rgba(245, 242, 236, 0.16)';
     ctx.fillRect(x, y, w, h);
   }
@@ -260,10 +281,10 @@ export class NatureMaterials {
   private foliageTex: DynamicTexture;
   private stoneTex: DynamicTexture;
 
-  constructor(scene: Scene, biome: BiomeKind, weather: WorldWeatherState) {
-    this.barkTex = createBarkTexture(scene);
-    this.foliageTex = createFoliageDetailTexture(scene);
-    this.stoneTex = createStoneDetailTexture(scene);
+  constructor(scene: Scene, biome: BiomeKind, weather: WorldWeatherState, anisotropy = 8) {
+    this.barkTex = createBarkTexture(scene, anisotropy);
+    this.foliageTex = createFoliageDetailTexture(scene, anisotropy);
+    this.stoneTex = createStoneDetailTexture(scene, anisotropy);
 
     this.barkMat = new PBRMaterial('nature-bark-pbr', scene);
     this.barkMat.albedoTexture = this.barkTex;
@@ -337,6 +358,12 @@ export class NatureMaterials {
     this.grassMat.roughness = Math.max(0.42, 0.9 - wet * 0.4);
 
     return p;
+  }
+
+  public applyQualityConfig(anisotropy: number): void {
+    this.barkTex.anisotropicFilteringLevel = anisotropy;
+    this.foliageTex.anisotropicFilteringLevel = anisotropy;
+    this.stoneTex.anisotropicFilteringLevel = anisotropy;
   }
 
   public dispose(): void {

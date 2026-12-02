@@ -26,19 +26,26 @@ export interface WebGL2Capabilities {
   floatRenderSupported: boolean;
   floatFilterSupported: boolean;
   maxMSAASamples: number;
+  maxAnisotropy?: number;
+  devicePixelRatio?: number;
 }
 
 export interface WebGL2RenderConfig {
+  devicePixelRatio: number;
   hardwareScalingLevel: number;
-  shadowMapSize: number;
+  shadowMapSize: 512 | 1024 | 2048 | 4096;
   shadows: boolean;
   hdrPostProcess: boolean;
   bloom: boolean;
   fxaa: boolean;
+  msaaSamples: 1 | 2 | 4;
+  sharpen: boolean;
   ssao: boolean;
+  ssaoRatio: 0.5 | 0.75 | 1.0;
   motionBlur: boolean;
   ssr: boolean;
   planarWaterReflection: boolean;
+  waterReflectionSize: 256 | 512 | 1024;
   resolvedSettings: GraphicsSettings;
 }
 
@@ -48,6 +55,10 @@ export interface WebGL2PipelineHandles {
   ssrPipeline: SSRRenderingPipeline | null;
   motionBlur: MotionBlurPostProcess | null;
   mirrorTexture: MirrorTexture | null;
+  appliedHdr?: boolean;
+  appliedSsaoRatio?: number;
+  appliedMirrorSize?: number;
+  appliedHardwareScaling?: number;
 }
 
 export class WebGL2UnavailableError extends Error {
@@ -148,6 +159,10 @@ export function inspectWebGL2Capabilities(
   rendererName = 'WebGL2'
 ): WebGL2Capabilities {
   const caps = engine.getCaps();
+  const dpr =
+    typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number'
+      ? Math.min(2, Math.max(1, window.devicePixelRatio))
+      : 1;
   return {
     webGLVersion: engine.webGLVersion,
     isSoftwareRenderer,
@@ -161,7 +176,37 @@ export function inspectWebGL2Capabilities(
     floatRenderSupported: Boolean(caps.textureFloatRender),
     floatFilterSupported: Boolean(caps.textureFloatLinearFiltering),
     maxMSAASamples: caps.maxMSAASamples || 1,
+    maxAnisotropy: caps.maxAnisotropy || 8,
+    devicePixelRatio: dpr,
   };
+}
+
+function clampShadowMapSize(
+  requestedSize: number,
+  maxTextureSize: number
+): 512 | 1024 | 2048 | 4096 {
+  const limit = Math.min(requestedSize, maxTextureSize);
+  if (limit >= 4096) return 4096;
+  if (limit >= 2048) return 2048;
+  if (limit >= 1024) return 1024;
+  return 512;
+}
+
+function clampWaterReflectionSize(
+  requestedSize: number,
+  maxTextureSize: number
+): 256 | 512 | 1024 {
+  const limit = Math.min(requestedSize, maxTextureSize);
+  if (limit >= 1024) return 1024;
+  if (limit >= 512) return 512;
+  return 256;
+}
+
+function clampMsaaSamples(requestedSamples: number, maxSupported: number): 1 | 2 | 4 {
+  const limit = Math.min(requestedSamples, Math.max(1, maxSupported));
+  if (limit >= 4) return 4;
+  if (limit >= 2) return 2;
+  return 1;
 }
 
 export function resolveWebGL2RenderConfig(
@@ -169,8 +214,15 @@ export function resolveWebGL2RenderConfig(
   caps: WebGL2Capabilities
 ): WebGL2RenderConfig {
   const isSw = caps.isSoftwareRenderer;
-  const hardwareScalingLevel = isSw ? 1.5 : 1 / Math.max(0.5, Math.min(1.0, requested.renderScale));
-  const shadowMapSize = isSw ? 512 : Math.min(2048, caps.maxTextureSize);
+  const effectiveDpr = isSw ? 1 : Math.min(2, Math.max(1, caps.devicePixelRatio ?? 1));
+  const clampedRenderScale = isSw
+    ? 1
+    : Math.max(0.5, Math.min(1.0, Number.isFinite(requested.renderScale) ? requested.renderScale : 1));
+  const hardwareScalingLevel = isSw ? 1.5 : 1 / (effectiveDpr * clampedRenderScale);
+
+  const shadowMapSize = isSw
+    ? 512
+    : clampShadowMapSize(requested.shadowMapSize, caps.maxTextureSize);
 
   const canPostProcess = !isSw;
   const canMrt = !isSw && caps.drawBuffersSupported && caps.maxDrawBuffers >= 2;
@@ -182,30 +234,51 @@ export function resolveWebGL2RenderConfig(
 
   const shadows = requested.shadows;
   const bloom = canPostProcess && requested.bloom;
-  const fxaa = canPostProcess;
+  const fxaa = canPostProcess && requested.fxaa;
+  const sharpen = canPostProcess && requested.sharpen;
+  const msaaSamples = canPostProcess
+    ? clampMsaaSamples(requested.msaaSamples, caps.maxMSAASamples)
+    : 1;
   const ssao = canMrt && requested.ssao;
+  const ssaoRatio: 0.5 | 0.75 | 1.0 =
+    requested.ssaoRatio >= 1.0 ? 1.0 : requested.ssaoRatio >= 0.75 ? 0.75 : 0.5;
   const motionBlur = canMrt && requested.motionBlur;
-  const planarWaterReflection = canPostProcess && requested.rayTracedReflections;
-  const ssr = canSsr && requested.rayTracedReflections;
+  const planarWaterReflection = canPostProcess && requested.planarWaterReflections;
+  const ssr = canSsr && requested.ssr;
+  const waterReflectionSize = isSw
+    ? 256
+    : clampWaterReflectionSize(requested.waterReflectionSize, caps.maxTextureSize);
 
   return {
+    devicePixelRatio: effectiveDpr,
     hardwareScalingLevel,
     shadowMapSize,
     shadows,
     hdrPostProcess,
     bloom,
     fxaa,
+    msaaSamples,
+    sharpen,
     ssao,
+    ssaoRatio,
     motionBlur,
     ssr,
     planarWaterReflection,
+    waterReflectionSize,
     resolvedSettings: {
       shadows,
+      shadowMapSize,
       ssao,
+      ssaoRatio,
       bloom,
+      fxaa,
+      msaaSamples,
       motionBlur,
-      rayTracedReflections: planarWaterReflection || ssr,
-      renderScale: isSw ? 1 : requested.renderScale,
+      ssr,
+      planarWaterReflections: planarWaterReflection,
+      waterReflectionSize,
+      renderScale: clampedRenderScale,
+      sharpen,
     },
   };
 }
@@ -219,6 +292,8 @@ export function disposeWebGL2PostPipelines(handles: WebGL2PipelineHandles): void
   handles.ssrPipeline = null;
   handles.motionBlur?.dispose();
   handles.motionBlur = null;
+  handles.appliedHdr = undefined;
+  handles.appliedSsaoRatio = undefined;
 }
 
 export function applyWebGL2RenderingPipeline(params: {
@@ -248,103 +323,193 @@ export function applyWebGL2RenderingPipeline(params: {
 
   const config = resolveWebGL2RenderConfig(requested, caps);
 
-  engine.setHardwareScalingLevel(config.hardwareScalingLevel);
+  // Update hardware scaling only when needed to avoid redundant buffer reallocations
+  if (
+    handles.appliedHardwareScaling === undefined ||
+    Math.abs(handles.appliedHardwareScaling - config.hardwareScalingLevel) > 1e-4
+  ) {
+    engine.setHardwareScalingLevel(config.hardwareScalingLevel);
+    engine.resize();
+    handles.appliedHardwareScaling = config.hardwareScalingLevel;
+  }
 
   if (sunLight) {
     sunLight.shadowEnabled = config.shadows;
   }
 
-  // Dispose active post-processing pipelines cleanly before rebuilding
-  disposeWebGL2PostPipelines(handles);
-
-  // Planar water reflections via MirrorTexture (isolated from PrePass MRT)
+  // Planar water reflections via MirrorTexture (independent of SSR!)
   if (waterMat) {
     if (config.planarWaterReflection) {
-      if (!handles.mirrorTexture) {
-        handles.mirrorTexture = new MirrorTexture('water-mirror', 512, scene, true);
-        handles.mirrorTexture.mirrorPlane = new Plane(0, -1, 0, waterLevel);
+      if (!handles.mirrorTexture || handles.appliedMirrorSize !== config.waterReflectionSize) {
+        handles.mirrorTexture?.dispose();
+        handles.mirrorTexture = new MirrorTexture(
+          'water-mirror',
+          config.waterReflectionSize,
+          scene,
+          true
+        );
         handles.mirrorTexture.level = 0.55;
+        handles.appliedMirrorSize = config.waterReflectionSize;
       }
+      handles.mirrorTexture.mirrorPlane = new Plane(0, -1, 0, waterLevel);
       handles.mirrorTexture.noPrePassRenderer = true;
       waterMat.reflectionTexture = handles.mirrorTexture;
       refreshMirrorRenderList();
     } else {
       waterMat.reflectionTexture = null;
+      if (handles.mirrorTexture) {
+        handles.mirrorTexture.dispose();
+        handles.mirrorTexture = null;
+        handles.appliedMirrorSize = undefined;
+      }
     }
   }
 
   if (caps.isSoftwareRenderer) {
+    disposeWebGL2PostPipelines(handles);
     return config;
   }
 
-  // 1. DefaultRenderingPipeline: ACES tone mapping, bloom, vignette & FXAA
-  try {
-    const pipeline = new DefaultRenderingPipeline(
-      'main-post',
-      config.hdrPostProcess,
-      scene,
-      [camera]
-    );
-    pipeline.samples = 1;
-    pipeline.fxaaEnabled = config.fxaa;
-    pipeline.bloomEnabled = config.bloom;
-    pipeline.bloomThreshold = 0.78;
-    pipeline.bloomWeight = 0.34;
-    pipeline.bloomKernel = 48;
-    pipeline.imageProcessingEnabled = true;
-    pipeline.imageProcessing.toneMappingEnabled = true;
-    pipeline.imageProcessing.toneMappingType = 1; // ACES
-    pipeline.imageProcessing.exposure = 1.06;
-    pipeline.imageProcessing.contrast = 1.12;
-    pipeline.imageProcessing.vignetteEnabled = true;
-    pipeline.imageProcessing.vignetteWeight = 1.15;
-    handles.defaultPipeline = pipeline;
-  } catch {
+  // 1. DefaultRenderingPipeline: update in-place when possible, rebuild only if HDR mode changed or missing
+  if (handles.defaultPipeline && handles.appliedHdr !== config.hdrPostProcess) {
+    handles.defaultPipeline.dispose();
     handles.defaultPipeline = null;
   }
 
-  // 2. Ambient Occlusion (SSAO2)
-  if (config.ssao && SSAO2RenderingPipeline.IsSupported) {
+  if (!handles.defaultPipeline) {
     try {
-      const ssao = new SSAO2RenderingPipeline('ssao2', scene, 0.5, [camera]);
-      ssao.textureSamples = 1;
-      ssao.radius = 2.4;
-      ssao.totalStrength = 1.15;
-      ssao.samples = 16;
-      ssao.maxZ = 240;
-      handles.ssaoPipeline = ssao;
+      const pipeline = new DefaultRenderingPipeline(
+        'main-post',
+        config.hdrPostProcess,
+        scene,
+        [camera]
+      );
+      pipeline.bloomThreshold = 0.9;
+      pipeline.bloomWeight = 0.24;
+      pipeline.bloomKernel = 40;
+      pipeline.imageProcessingEnabled = true;
+      pipeline.imageProcessing.toneMappingEnabled = true;
+      pipeline.imageProcessing.toneMappingType = 1; // ACES
+      pipeline.imageProcessing.exposure = 1.04;
+      pipeline.imageProcessing.contrast = 1.1;
+      pipeline.imageProcessing.vignetteEnabled = true;
+      pipeline.imageProcessing.vignetteWeight = 1.0;
+      handles.defaultPipeline = pipeline;
+      handles.appliedHdr = config.hdrPostProcess;
     } catch {
+      handles.defaultPipeline = null;
+      handles.appliedHdr = undefined;
+    }
+  }
+
+  if (handles.defaultPipeline) {
+    const p = handles.defaultPipeline;
+    p.samples = config.msaaSamples;
+    p.fxaaEnabled = config.fxaa;
+    p.bloomEnabled = config.bloom;
+    p.sharpenEnabled = config.sharpen;
+    if (config.sharpen && p.sharpen) {
+      p.sharpen.edgeAmount = 0.22;
+      p.sharpen.colorAmount = 1.0;
+    }
+  }
+
+  // 2. Ambient Occlusion (SSAO2) - incremental lifecycle & cleaner bilateral filter
+  if (config.ssao && SSAO2RenderingPipeline.IsSupported) {
+    if (handles.ssaoPipeline && handles.appliedSsaoRatio !== config.ssaoRatio) {
+      handles.ssaoPipeline.dispose();
       handles.ssaoPipeline = null;
     }
+    if (!handles.ssaoPipeline) {
+      try {
+        const ssao = new SSAO2RenderingPipeline(
+          'ssao2',
+          scene,
+          { ssaoRatio: config.ssaoRatio, blurRatio: 1.0 },
+          [camera]
+        );
+        ssao.radius = 1.45;
+        ssao.totalStrength = 0.88;
+        ssao.samples = config.ssaoRatio >= 1.0 ? 16 : 12;
+        ssao.maxZ = 220;
+        ssao.minZAspect = 0.2;
+        ssao.expensiveBlur = true;
+        ssao.bilateralSamples = 8;
+        ssao.bilateralSoften = 0.25;
+        ssao.bilateralTolerance = 0.08;
+        handles.ssaoPipeline = ssao;
+        handles.appliedSsaoRatio = config.ssaoRatio;
+      } catch {
+        handles.ssaoPipeline = null;
+        handles.appliedSsaoRatio = undefined;
+      }
+    }
+    if (handles.ssaoPipeline && handles.ssaoPipeline.textureSamples !== config.msaaSamples) {
+      handles.ssaoPipeline.textureSamples = config.msaaSamples;
+    }
+  } else if (handles.ssaoPipeline) {
+    handles.ssaoPipeline.dispose();
+    handles.ssaoPipeline = null;
+    handles.appliedSsaoRatio = undefined;
   }
 
-  // 3. Motion Blur
+  // 3. Motion Blur - off by default on High/Ultra, explicit toggle only
   if (config.motionBlur) {
-    try {
-      const mb = new MotionBlurPostProcess('motion-blur', scene, 1.0, camera);
-      mb.isObjectBased = true;
-      mb.motionStrength = 0.45;
-      mb.motionBlurSamples = 16;
-      handles.motionBlur = mb;
-    } catch {
-      handles.motionBlur = null;
+    if (!handles.motionBlur) {
+      try {
+        const mb = new MotionBlurPostProcess('motion-blur', scene, 1.0, camera);
+        mb.isObjectBased = true;
+        mb.motionStrength = 0.4;
+        mb.motionBlurSamples = 16;
+        handles.motionBlur = mb;
+      } catch {
+        handles.motionBlur = null;
+      }
     }
+  } else if (handles.motionBlur) {
+    handles.motionBlur.dispose();
+    handles.motionBlur = null;
   }
 
-  // 4. Screen-Space Reflections (SSR) where supported on WebGL2
+  // 4. Screen-Space Reflections (SSR) - independent from planar water mirror
   if (config.ssr) {
-    try {
-      const ssr = new SSRRenderingPipeline('ssr-rt', scene, [camera], false);
-      ssr.samples = 1;
-      ssr.reflectionSpecularFalloffExponent = 2.0;
-      ssr.strength = 0.45;
-      ssr.step = 2.0;
-      ssr.maxSteps = 48;
-      handles.ssrPipeline = ssr;
-    } catch {
-      handles.ssrPipeline = null;
+    if (!handles.ssrPipeline) {
+      try {
+        const ssr = new SSRRenderingPipeline('ssr-rt', scene, [camera], false);
+        ssr.reflectionSpecularFalloffExponent = 2.0;
+        ssr.strength = 0.45;
+        ssr.step = 2.0;
+        ssr.maxSteps = 48;
+        ssr.blurDispersionStrength = 0.015;
+        handles.ssrPipeline = ssr;
+      } catch {
+        handles.ssrPipeline = null;
+      }
     }
+    if (handles.ssrPipeline && handles.ssrPipeline.samples !== config.msaaSamples) {
+      handles.ssrPipeline.samples = config.msaaSamples;
+    }
+  } else if (handles.ssrPipeline) {
+    handles.ssrPipeline.dispose();
+    handles.ssrPipeline = null;
   }
+
+  // Ensure resolvedSettings accurately reflects actual active handles
+  const actualMsaa = (
+    handles.defaultPipeline ? Math.min(4, Math.max(1, handles.defaultPipeline.samples)) : 1
+  ) as 1 | 2 | 4;
+  config.msaaSamples = actualMsaa;
+  config.resolvedSettings = {
+    ...config.resolvedSettings,
+    msaaSamples: actualMsaa,
+    fxaa: Boolean(handles.defaultPipeline?.fxaaEnabled),
+    bloom: Boolean(handles.defaultPipeline?.bloomEnabled),
+    sharpen: Boolean(handles.defaultPipeline?.sharpenEnabled),
+    ssao: Boolean(handles.ssaoPipeline),
+    motionBlur: Boolean(handles.motionBlur),
+    ssr: Boolean(handles.ssrPipeline),
+    planarWaterReflections: Boolean(waterMat ? handles.mirrorTexture : config.planarWaterReflection),
+  };
 
   return config;
 }

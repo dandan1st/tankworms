@@ -2,7 +2,8 @@ import type { TimeOfDayPreset } from './atmosphere/SunSystem';
 import type { EnvironmentHudSnapshot } from './environment/WeatherEnvironmentInteraction';
 import type { WeatherPresetId } from './world/WorldState';
 import type { EnvironmentStudioConfig, EnvironmentDiagnostics } from './world/StudioConfig';
-import type { WorldQualityTier } from './world/WorldConfig';
+
+export type WorldQualityTier = 'low' | 'medium' | 'high' | 'ultra';
 
 export type GamePhase = 'title' | 'playing' | 'paused' | 'gameover';
 
@@ -142,11 +143,45 @@ export interface LevelConfig {
 
 export interface GraphicsSettings {
   shadows: boolean;
+  shadowMapSize: 512 | 1024 | 2048 | 4096;
   ssao: boolean;
+  ssaoRatio: 0.5 | 0.75 | 1.0;
   bloom: boolean;
+  fxaa: boolean;
+  msaaSamples: 1 | 2 | 4;
   motionBlur: boolean;
-  rayTracedReflections: boolean;
-  renderScale: number; // 1.0 or 0.75
+  ssr: boolean;
+  planarWaterReflections: boolean;
+  waterReflectionSize: 256 | 512 | 1024;
+  renderScale: number; // 0.5 .. 1.0
+  sharpen: boolean;
+}
+
+export interface RenderPipelineDiagnostics {
+  qualityTier: WorldQualityTier | 'custom';
+  backend: 'WebGL2';
+  rendererName: string;
+  isSoftwareRenderer: boolean;
+  drawingBufferWidth: number;
+  drawingBufferHeight: number;
+  cssWidth: number;
+  cssHeight: number;
+  devicePixelRatio: number;
+  hardwareScalingLevel: number;
+  renderScale: number;
+  fxaaEnabled: boolean;
+  msaaSamples: number;
+  maxMSAASamples: number;
+  motionBlurEnabled: boolean;
+  ssaoEnabled: boolean;
+  ssaoRatio: number;
+  bloomEnabled: boolean;
+  sharpenEnabled: boolean;
+  ssrEnabled: boolean;
+  planarWaterReflectionsEnabled: boolean;
+  waterReflectionSize: number;
+  shadowEnabled: boolean;
+  shadowMapSize: number;
 }
 
 export interface MatchStats {
@@ -178,6 +213,7 @@ export interface HudSnapshot {
   muted: boolean;
   stats: MatchStats | null;
   resolvedGraphics?: GraphicsSettings;
+  renderDiagnostics?: RenderPipelineDiagnostics;
   engineError?: string | null;
   timeOfDay?: TimeOfDayPreset;
   weatherPreset?: WeatherPresetId;

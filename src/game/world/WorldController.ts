@@ -91,6 +91,7 @@ export class WorldController {
 
   private qualityManager: EnvironmentQualityManager;
   private lodManager: EnvironmentLODManager;
+  private graphicsBloomEnabled = true;
   private disposed = false;
 
   constructor(
@@ -100,7 +101,9 @@ export class WorldController {
   ) {
     this.config = createWorldConfig(isSoftwareRenderer, configOverrides);
     this.qualityManager = new EnvironmentQualityManager(this.config);
+    this.graphicsBloomEnabled = this.qualityManager.getProfile().enableBloom;
     this.lodManager = new EnvironmentLODManager();
+    this.lodManager.setDistanceScale(this.config.lodDistanceScale);
     this.events = new WorldEventBus();
     this.windSystem = new WindSystem();
 
@@ -138,7 +141,11 @@ export class WorldController {
           ...overrides,
         });
     this.weatherManager.setDefaultTransitionDuration(this.config.defaultTransitionDurationSeconds);
-    this.qualityManager.updateConfig(this.config);
+    const profile = this.qualityManager.updateConfig(this.config);
+    if (tierChanged) {
+      this.graphicsBloomEnabled = profile.enableBloom;
+    }
+    this.lodManager.setDistanceScale(this.config.lodDistanceScale);
     this.skyManager?.applyQualityConfig(this.config);
     this.fogSystem?.applyQualityConfig(this.config);
     this.weatherParticles?.applyQualityConfig(this.config);
@@ -235,6 +242,11 @@ export class WorldController {
       this.sceneBindings.defaultPipeline = pipeline;
     }
     this.skyManager?.setPipeline(pipeline);
+  }
+
+  public setGraphicsBloomEnabled(enabled: boolean): void {
+    this.graphicsBloomEnabled = enabled;
+    this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.001, false);
   }
 
   public getEnvironmentSnapshot(): EnvironmentHudSnapshot | null {
@@ -755,8 +767,7 @@ export class WorldController {
         atmosphere: this.studioConfig.atmosphere,
         lighting: this.studioConfig.lighting,
         cloudsAndFog: this.studioConfig.cloudsAndFog,
-        baseBloomEnabled:
-          this.config.qualityTier !== 'low' && !this.config.isSoftwareRenderer,
+        baseBloomEnabled: this.graphicsBloomEnabled,
       }) ?? null;
 
     // 4. Atmospheric Distance Fog & Ground Mist

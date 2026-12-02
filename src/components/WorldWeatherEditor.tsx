@@ -48,6 +48,7 @@ import {
   type StudioSectionKey,
 } from '../game/world/StudioConfig';
 import type { WorldQualityTier } from '../game/world/WorldConfig';
+import type { RenderPipelineDiagnostics } from '../game/types';
 import type { PrecipitationType, RgbTuple, WeatherPresetId } from '../game/world/WorldState';
 
 export interface WorldWeatherEditorProps {
@@ -56,6 +57,7 @@ export interface WorldWeatherEditorProps {
   environment: EnvironmentHudSnapshot;
   studioConfig?: EnvironmentStudioConfig;
   diagnostics?: EnvironmentDiagnostics;
+  renderDiagnostics?: RenderPipelineDiagnostics;
   freeCameraActive?: boolean;
   qualityTier?: WorldQualityTier;
   onSetWeatherPreset: (preset: WeatherPresetId, durationSeconds?: number) => void;
@@ -348,6 +350,7 @@ export function WorldWeatherEditor({
   environment,
   studioConfig: propStudioConfig,
   diagnostics,
+  renderDiagnostics,
   freeCameraActive = false,
   qualityTier = 'high',
   onSetWeatherPreset,
@@ -2197,6 +2200,38 @@ export function WorldWeatherEditor({
                         {diagnostics.vegetationInstances.grass}
                       </span>
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {renderDiagnostics && (
+                <div className="bg-stone-950/70 border border-white/10 rounded p-2 text-[10px] space-y-1">
+                  <div className="text-sky-300 uppercase text-[9px] font-semibold">
+                    Active WebGL2 Pipeline ({renderDiagnostics.qualityTier.toUpperCase()})
+                  </div>
+                  <div className="font-mono text-stone-200 flex flex-wrap gap-x-3 gap-y-0.5">
+                    <span>
+                      Buf {renderDiagnostics.drawingBufferWidth}×
+                      {renderDiagnostics.drawingBufferHeight} (
+                      {Math.round(renderDiagnostics.renderScale * 100)}%, DPR{' '}
+                      {renderDiagnostics.devicePixelRatio.toFixed(1)})
+                    </span>
+                    <span>MSAA {renderDiagnostics.msaaSamples}x</span>
+                    <span>FXAA {renderDiagnostics.fxaaEnabled ? 'On' : 'Off'}</span>
+                    <span>Blur {renderDiagnostics.motionBlurEnabled ? 'On' : 'Off'}</span>
+                    <span>
+                      SSAO {renderDiagnostics.ssaoEnabled ? `${renderDiagnostics.ssaoRatio}x` : 'Off'}
+                    </span>
+                    <span>SSR {renderDiagnostics.ssrEnabled ? 'On' : 'Off'}</span>
+                    <span>
+                      Water{' '}
+                      {renderDiagnostics.planarWaterReflectionsEnabled
+                        ? renderDiagnostics.waterReflectionSize
+                        : 'Off'}
+                    </span>
+                    <span>
+                      Shadow {renderDiagnostics.shadowEnabled ? renderDiagnostics.shadowMapSize : 'Off'}
+                    </span>
                   </div>
                 </div>
               )}
