@@ -31,7 +31,7 @@ export function createWorldConfig(
 ): WorldConfig {
   const qualityTier: WorldQualityTier = isSoftwareRenderer
     ? 'low'
-    : overrides.qualityTier ?? 'high';
+    : overrides.qualityTier ?? 'medium';
 
   const profile = getEnvironmentQualityProfile(qualityTier, isSoftwareRenderer);
 

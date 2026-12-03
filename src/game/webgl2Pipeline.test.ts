@@ -58,9 +58,9 @@ test('webgl2Pipeline: High and Ultra profiles preserve sharp native 100% renderi
   assert.equal(highCfg.resolvedSettings.renderScale, 1.0);
   assert.equal(highCfg.fxaa, false);
   assert.equal(highCfg.motionBlur, false);
-  assert.equal(highCfg.msaaSamples, 4);
+  assert.equal(highCfg.msaaSamples, 2);
   assert.equal(highCfg.ssao, true);
-  assert.equal(highCfg.ssaoRatio, 1.0);
+  assert.equal(highCfg.ssaoRatio, 0.75);
   assert.equal(highCfg.shadowMapSize, 2048);
   assert.equal(highCfg.ssr, true);
   assert.equal(highCfg.planarWaterReflection, true);
@@ -71,8 +71,8 @@ test('webgl2Pipeline: High and Ultra profiles preserve sharp native 100% renderi
   assert.equal(ultraCfg.motionBlur, false);
   assert.equal(ultraCfg.msaaSamples, 4);
   assert.equal(ultraCfg.ssaoRatio, 1.0);
-  assert.equal(ultraCfg.shadowMapSize, 4096);
-  assert.equal(ultraCfg.waterReflectionSize, 1024);
+  assert.equal(ultraCfg.shadowMapSize, 2048);
+  assert.equal(ultraCfg.waterReflectionSize, 512);
 });
 
 test('webgl2Pipeline: Medium profile keeps planar water reflections active with SSR disabled', () => {
@@ -83,7 +83,8 @@ test('webgl2Pipeline: Medium profile keeps planar water reflections active with 
   assert.equal(cfg.resolvedSettings.ssr, false);
   assert.equal(cfg.shadowMapSize, 1024);
   assert.equal(cfg.msaaSamples, 2);
-  assert.equal(cfg.ssaoRatio, 0.75);
+  assert.equal(cfg.ssaoRatio, 0.5);
+  assert.equal(cfg.waterReflectionSize, 256);
 });
 
 test('webgl2Pipeline: hardwareScalingLevel preserves native DPR at 100% renderScale and scales proportionally', () => {

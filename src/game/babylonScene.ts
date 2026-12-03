@@ -28,11 +28,13 @@ import {
   carveCraterInHeightmap,
   computeMuzzleOrigin,
   computeMuzzleVelocity,
+  computeTerrainRegionBounds,
   sampleBallisticArc,
   sampleHeightFromGrid,
   sampleTerrainNormal,
   spawnClusterSubmunitions,
   stepProjectile,
+  updateTerrainRegionPositionsAndNormals,
   type ProjectileState,
 } from './ballistics';
 import { generateLevelCover, generateLevelHeightmap, getLevelById } from './levels';
@@ -128,7 +130,7 @@ export class BattlefieldController {
   private hemiLight: HemisphericLight | null = null;
   private shadowGenerator: ShadowGenerator | null = null;
   private sceneInstrumentation: SceneInstrumentation | null = null;
-  private currentShadowMapSize = 2048;
+  private currentShadowMapSize = 1024;
   private currentShadowSoftness: number | null = null;
   private currentShadowDistance: number | null = null;
 
@@ -166,10 +168,17 @@ export class BattlefieldController {
   private timeAccumulator = 0;
   private readonly FIXED_DT = 1 / 60;
   private envSyncAccum = 0;
+  private coverSwayAccum = 0;
+  private adaptiveWarmupTimer = 3.5;
+  private adaptiveHighFrameTimeSec = 0;
+  private adaptiveCooldownTimer = 0;
 
   private level: LevelConfig = getLevelById('verdant-valley');
   private heights: Float32Array = new Float32Array(0);
   private scorchMask: Float32Array = new Float32Array(0);
+  private terrainPositions: Float32Array | null = null;
+  private terrainNormals: Float32Array | null = null;
+  private terrainColors: Float32Array | null = null;
   private terrainMesh: Mesh | null = null;
   private terrainMat: PBRMaterial | null = null;
 
@@ -214,7 +223,7 @@ export class BattlefieldController {
   private weather: WeatherState;
   private cameraMode: CameraMode = 'dynamic';
   private trackProjectile = true;
-  private graphics: GraphicsSettings = qualityProfileToGraphicsSettings('high', false);
+  private graphics: GraphicsSettings = qualityProfileToGraphicsSettings('medium', false);
 
   private playerLivery: TankLivery;
   private playerUpgrades: TankUpgrades;
@@ -348,7 +357,7 @@ export class BattlefieldController {
     );
 
     const initialProfile = getEnvironmentQualityProfile(
-      this.isSoftwareGl ? 'low' : 'high',
+      this.isSoftwareGl ? 'low' : 'medium',
       this.isSoftwareGl
     );
     this.graphics = qualityProfileToGraphicsSettings(initialProfile, this.isSoftwareGl);
@@ -396,7 +405,10 @@ export class BattlefieldController {
     });
     this.havokManager.onReady(() => {
       if (this.disposed) return;
-      this.havokManager?.rebuildTerrainCollider(this.terrainMesh);
+      this.havokManager?.rebuildTerrainCollidersFromGrid(
+        this.level,
+        (x, z) => sampleHeightFromGrid(this.heights, this.level, x, z)
+      );
       this.havokManager?.syncStaticCoverColliders(
         this.covers,
         (id) => this.coverRigs.get(id)?.root
@@ -507,7 +519,7 @@ export class BattlefieldController {
     }
 
     const profile = getEnvironmentQualityProfile(
-      this.isSoftwareGl ? 'low' : 'high',
+      this.isSoftwareGl ? 'low' : 'medium',
       this.isSoftwareGl
     );
     this.sunLight = new DirectionalLight('sun-key', new Vector3(-0.5, -0.75, 0.4), this.scene);
@@ -594,6 +606,8 @@ export class BattlefieldController {
     this.aiThinkTimer = 0;
     this.lastEventBanner = null;
     this.userOrbitOffset.set(0, 0, 0);
+    this.adaptiveWarmupTimer = 3.5;
+    this.adaptiveHighFrameTimeSec = 0;
 
     // Clear old projectiles, tanks, cover, smoke, and physics/VFX state
     this.havokManager?.clearLevelColliders();
@@ -614,6 +628,9 @@ export class BattlefieldController {
 
     this.terrainMesh?.dispose();
     this.terrainMat?.dispose();
+    this.terrainPositions = null;
+    this.terrainNormals = null;
+    this.terrainColors = null;
 
     // Generate heightmap & terrain mesh
     this.heights = generateLevelHeightmap(this.level);
@@ -684,8 +701,8 @@ export class BattlefieldController {
       this.coverRigs.set(c.id, crig);
     }
 
-    // Build Havok physics colliders for terrain, static cover, and tank shells
-    this.havokManager?.rebuildTerrainCollider(this.terrainMesh);
+    // Build partitioned coarse Havok terrain colliders + static cover and tank shields
+    this.havokManager?.rebuildTerrainCollidersFromGrid(this.level, sampleH);
     this.havokManager?.syncStaticCoverColliders(
       this.covers,
       (id) => this.coverRigs.get(id)?.root
@@ -730,36 +747,56 @@ export class BattlefieldController {
     const { width, depth, gridX, gridZ } = this.level;
     const cols = gridX + 1;
     const rows = gridZ + 1;
+    const vertCount = cols * rows;
 
-    const positions: number[] = [];
-    const indices: number[] = [];
-    const uvs: number[] = [];
-    const colors: number[] = [];
+    // Cache typed vertex buffers once on level build for fast regional updates on craters
+    const positions = new Float32Array(vertCount * 3);
+    const normals = new Float32Array(vertCount * 3);
+    const uvs = new Float32Array(vertCount * 2);
+    const colors = new Float32Array(vertCount * 4);
+    const indices = new Uint16Array(gridX * gridZ * 6);
 
     for (let rz = 0; rz < rows; rz++) {
       const z = (rz / gridZ - 0.5) * depth;
       for (let cx = 0; cx < cols; cx++) {
+        const idx = rz * cols + cx;
         const x = (cx / gridX - 0.5) * width;
-        const y = this.heights[rz * cols + cx];
-        positions.push(x, y, z);
-        uvs.push((cx / gridX) * 14, (rz / gridZ) * 7);
-        colors.push(1, 1, 1, 1);
+        const y = this.heights[idx];
+        const p3 = idx * 3;
+        const u2 = idx * 2;
+        const c4 = idx * 4;
+        positions[p3] = x;
+        positions[p3 + 1] = y;
+        positions[p3 + 2] = z;
+        uvs[u2] = (cx / gridX) * 14;
+        uvs[u2 + 1] = (rz / gridZ) * 7;
+        colors[c4] = 1;
+        colors[c4 + 1] = 1;
+        colors[c4 + 2] = 1;
+        colors[c4 + 3] = 1;
       }
     }
 
+    let ii = 0;
     for (let rz = 0; rz < gridZ; rz++) {
       for (let cx = 0; cx < gridX; cx++) {
         const a = rz * cols + cx;
         const b = a + 1;
         const c = (rz + 1) * cols + cx;
         const d = c + 1;
-        indices.push(a, b, c);
-        indices.push(b, d, c);
+        indices[ii++] = a;
+        indices[ii++] = b;
+        indices[ii++] = c;
+        indices[ii++] = b;
+        indices[ii++] = d;
+        indices[ii++] = c;
       }
     }
 
-    const normals: number[] = [];
     VertexData.ComputeNormals(positions, indices, normals);
+    this.terrainPositions = positions;
+    this.terrainNormals = normals;
+    this.terrainColors = colors;
 
     const vertexData = new VertexData();
     vertexData.positions = positions;
@@ -773,7 +810,7 @@ export class BattlefieldController {
     mesh.receiveShadows = true;
     this.terrainMesh = mesh;
 
-    const anisotropy = this.worldController?.getConfig().anisotropy ?? (this.isSoftwareGl ? 2 : 8);
+    const anisotropy = this.worldController?.getConfig().anisotropy ?? (this.isSoftwareGl ? 2 : 4);
     const mat = this.textureFactory
       ? createTerrainPBRCustomMaterial({
           scene: this.scene,
@@ -791,56 +828,128 @@ export class BattlefieldController {
     mesh.freezeWorldMatrix();
   }
 
+  /**
+   * Full terrain recomputation — reserved for level load and major surface-state resets.
+   */
   private recomputeTerrainColorsAndNormals() {
-    if (!this.terrainMesh) return;
-    const pos = this.terrainMesh.getVerticesData(VertexBuffer.PositionKind);
+    if (!this.terrainMesh || !this.terrainPositions || !this.terrainNormals || !this.terrainColors) {
+      return;
+    }
+    const pos = this.terrainPositions;
+    const normals = this.terrainNormals;
+    const colors = this.terrainColors;
     const indices = this.terrainMesh.getIndices();
-    const colors = this.terrainMesh.getVerticesData(VertexBuffer.ColorKind);
-    if (!pos || !indices || !colors) return;
+    if (!indices) return;
 
     const cols = this.level.gridX + 1;
     const rows = this.level.gridZ + 1;
     for (let rz = 0; rz < rows; rz++) {
       for (let cx = 0; cx < cols; cx++) {
         const idx = rz * cols + cx;
-        const h = this.heights[idx];
-        pos[idx * 3 + 1] = h;
+        pos[idx * 3 + 1] = this.heights[idx];
       }
     }
 
-    const normals = new Array<number>(pos.length);
     VertexData.ComputeNormals(pos, indices, normals);
 
     for (let i = 0; i < this.heights.length; i++) {
       const h = this.heights[i];
-      const nx = normals[i * 3];
-      const ny = normals[i * 3 + 1];
-      const nz = normals[i * 3 + 2];
-      const vx = pos[i * 3];
-      const vz = pos[i * 3 + 2];
-      const scorch = this.scorchMask[i];
-
+      const n3 = i * 3;
+      const c4 = i * 4;
       const [r, g, b] = this.worldController
         ? this.worldController.computeTerrainVertexColor({
             height: h,
-            normalX: nx,
-            normalY: ny,
-            normalZ: nz,
-            x: vx,
-            z: vz,
-            scorch,
+            normalX: normals[n3],
+            normalY: normals[n3 + 1],
+            normalZ: normals[n3 + 2],
+            x: pos[n3],
+            z: pos[n3 + 2],
+            scorch: this.scorchMask[i],
           })
         : ([0.96, 0.96, 0.96] as [number, number, number]);
 
-      colors[i * 4] = r;
-      colors[i * 4 + 1] = g;
-      colors[i * 4 + 2] = b;
-      colors[i * 4 + 3] = 1;
+      colors[c4] = r;
+      colors[c4 + 1] = g;
+      colors[c4 + 2] = b;
+      colors[c4 + 3] = 1;
     }
 
     this.terrainMesh.updateVerticesData(VertexBuffer.PositionKind, pos);
     this.terrainMesh.updateVerticesData(VertexBuffer.NormalKind, normals);
     this.terrainMesh.updateVerticesData(VertexBuffer.ColorKind, colors);
+  }
+
+  /**
+   * Incremental crater deformation update: recomputes positions, smooth normals, and
+   * vertex colors strictly within the impacted region and performs partial GPU uploads.
+   */
+  private recomputeTerrainRegion(cx: number, cz: number, radius: number) {
+    if (!this.terrainMesh || !this.terrainPositions || !this.terrainNormals || !this.terrainColors) {
+      this.recomputeTerrainColorsAndNormals();
+      return;
+    }
+
+    const pos = this.terrainPositions;
+    const normals = this.terrainNormals;
+    const colors = this.terrainColors;
+    const bounds = computeTerrainRegionBounds(this.level, cx, cz, radius, 2);
+
+    updateTerrainRegionPositionsAndNormals(this.heights, pos, normals, this.level, bounds);
+
+    const { minCx, maxCx, minRz, maxRz, cols } = bounds;
+    for (let rz = minRz; rz <= maxRz; rz++) {
+      const rowOff = rz * cols;
+      for (let vxIdx = minCx; vxIdx <= maxCx; vxIdx++) {
+        const i = rowOff + vxIdx;
+        const n3 = i * 3;
+        const c4 = i * 4;
+        const [r, g, b] = this.worldController
+          ? this.worldController.computeTerrainVertexColor({
+              height: this.heights[i],
+              normalX: normals[n3],
+              normalY: normals[n3 + 1],
+              normalZ: normals[n3 + 2],
+              x: pos[n3],
+              z: pos[n3 + 2],
+              scorch: this.scorchMask[i],
+            })
+          : ([0.96, 0.96, 0.96] as [number, number, number]);
+        colors[c4] = r;
+        colors[c4 + 1] = g;
+        colors[c4 + 2] = b;
+        colors[c4 + 3] = 1;
+      }
+    }
+
+    const startVert = minRz * cols;
+    const endVert = (maxRz + 1) * cols;
+    this.uploadTerrainVertexSlice(VertexBuffer.PositionKind, pos, startVert, endVert, 3);
+    this.uploadTerrainVertexSlice(VertexBuffer.NormalKind, normals, startVert, endVert, 3);
+    this.uploadTerrainVertexSlice(VertexBuffer.ColorKind, colors, startVert, endVert, 4);
+  }
+
+  private uploadTerrainVertexSlice(
+    kind: string,
+    fullArray: Float32Array,
+    startVert: number,
+    endVert: number,
+    stride: number
+  ) {
+    if (!this.terrainMesh) return;
+    const vb = this.terrainMesh.getVertexBuffer(kind);
+    if (vb && vb.isUpdatable()) {
+      const startFloat = startVert * stride;
+      const endFloat = endVert * stride;
+      const slice = fullArray.subarray(startFloat, endFloat);
+      vb.updateDirectly(slice, startFloat, false);
+      // Preserve backing CPU buffer reference for queries while keeping partial GPU bufferSubData
+      const underlying = vb.getBuffer() as unknown as { _data?: Float32Array | null };
+      if (underlying && underlying._data === null) {
+        underlying._data = fullArray;
+      }
+      return;
+    }
+    this.terrainMesh.updateVerticesData(kind, fullArray);
   }
 
   private applyWeatherToScene(immediate = false) {
@@ -897,7 +1006,7 @@ export class BattlefieldController {
       grass: 0,
       total: 0,
     };
-    const qualityTier = this.worldController?.getConfig().qualityTier ?? 'high';
+    const qualityTier = this.worldController?.getConfig().qualityTier ?? 'medium';
     const texturesCount = this.scene?.textures.length ?? 0;
     const geometriesCount = this.scene?.geometries.length ?? 0;
     const jsHeapMB =
@@ -1039,7 +1148,11 @@ export class BattlefieldController {
     this.emitHud();
   }
 
-  public setQualityTier(tier: WorldQualityTier): void {
+  public setQualityTier(tier: WorldQualityTier, isAdaptiveStep = false): void {
+    if (!isAdaptiveStep) {
+      this.adaptiveWarmupTimer = 4.0;
+      this.adaptiveHighFrameTimeSec = 0;
+    }
     this.worldController?.setQualityTier(tier);
     this.havokManager?.setQuality(tier, this.isSoftwareGl);
     this.debrisPhysics?.syncQuality();
@@ -1047,8 +1160,7 @@ export class BattlefieldController {
     const profile = getEnvironmentQualityProfile(tier, this.isSoftwareGl);
     this.syncTextureAnisotropy(profile.anisotropy);
     const gSettings = qualityProfileToGraphicsSettings(profile, this.isSoftwareGl);
-    this.applyGraphicsSettings(gSettings);
-    this.syncShadowGeneratorSettings();
+    this.applyGraphicsSettings(gSettings, isAdaptiveStep);
     this.refreshMirrorRenderList();
     this.emitHud();
   }
@@ -1058,6 +1170,8 @@ export class BattlefieldController {
   }
 
   public applyFullStudioPreset(payload: FullStudioPresetPayload): void {
+    this.adaptiveWarmupTimer = 4.0;
+    this.adaptiveHighFrameTimeSec = 0;
     const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
     const sampleNY = (x: number, z: number) => sampleTerrainNormal(sampleH, x, z).y;
     this.worldController?.applyFullStudioPreset(payload, this.covers, sampleH, sampleNY);
@@ -1068,18 +1182,29 @@ export class BattlefieldController {
     this.syncTextureAnisotropy(profile.anisotropy);
     const gSettings = qualityProfileToGraphicsSettings(profile, this.isSoftwareGl);
     this.applyGraphicsSettings(gSettings);
-    this.syncShadowGeneratorSettings();
     this.refreshMirrorRenderList();
     this.syncGameplayWeatherFromWorld();
     this.emitHud();
   }
 
   private syncShadowGeneratorSettings() {
-    if (!this.sunLight || !this.scene || this.isSoftwareGl) return;
+    if (!this.sunLight || !this.scene) return;
     const studio = this.worldController?.getStudioConfig();
     const lighting = studio?.lighting;
-    const tier = this.worldController?.getConfig().qualityTier ?? 'high';
+    const tier = this.worldController?.getConfig().qualityTier ?? 'medium';
     const profile = getEnvironmentQualityProfile(tier, this.isSoftwareGl);
+
+    if (!this.graphics.shadows) {
+      if (this.shadowGenerator) {
+        this.shadowGenerator.dispose();
+        this.shadowGenerator = null;
+        this.currentShadowMapSize = 0;
+      }
+      this.sunLight.shadowEnabled = false;
+      return;
+    }
+
+    this.sunLight.shadowEnabled = true;
     const targetRes = Math.min(
       lighting?.shadowResolution ?? this.graphics.shadowMapSize ?? profile.shadowMapSize,
       this.webgl2Caps.maxTextureSize
@@ -1096,15 +1221,15 @@ export class BattlefieldController {
       this.currentShadowMapSize = targetRes;
       this.shadowGenerator?.dispose();
       this.shadowGenerator = new ShadowGenerator(targetRes, this.sunLight);
-      this.shadowGenerator.usePercentageCloserFiltering = true;
+      this.shadowGenerator.usePercentageCloserFiltering = !this.isSoftwareGl;
       this.shadowGenerator.filteringQuality =
-        targetSoftness > 1.2
-          ? ShadowGenerator.QUALITY_HIGH
-          : targetSoftness < 0.6
-            ? ShadowGenerator.QUALITY_LOW
+        this.isSoftwareGl || targetSoftness < 0.6
+          ? ShadowGenerator.QUALITY_LOW
+          : targetSoftness > 1.2
+            ? ShadowGenerator.QUALITY_HIGH
             : ShadowGenerator.QUALITY_MEDIUM;
-      this.shadowGenerator.bias = 0.0018;
-      this.shadowGenerator.normalBias = 0.035;
+      this.shadowGenerator.bias = this.isSoftwareGl ? 0.005 : 0.0018;
+      this.shadowGenerator.normalBias = this.isSoftwareGl ? 0.055 : 0.035;
 
       for (const rig of this.tankRigs.values()) {
         rig.root.getChildMeshes().forEach((m) => {
@@ -1121,10 +1246,10 @@ export class BattlefieldController {
     if (this.currentShadowSoftness !== targetSoftness && this.shadowGenerator) {
       this.currentShadowSoftness = targetSoftness;
       this.shadowGenerator.filteringQuality =
-        targetSoftness > 1.2
-          ? ShadowGenerator.QUALITY_HIGH
-          : targetSoftness < 0.6
-            ? ShadowGenerator.QUALITY_LOW
+        this.isSoftwareGl || targetSoftness < 0.6
+          ? ShadowGenerator.QUALITY_LOW
+          : targetSoftness > 1.2
+            ? ShadowGenerator.QUALITY_HIGH
             : ShadowGenerator.QUALITY_MEDIUM;
     }
   }
@@ -1144,7 +1269,11 @@ export class BattlefieldController {
     };
   }
 
-  public applyGraphicsSettings(next: GraphicsSettings) {
+  public applyGraphicsSettings(next: GraphicsSettings, isAdaptiveStep = false) {
+    if (!isAdaptiveStep) {
+      this.adaptiveWarmupTimer = 4.0;
+      this.adaptiveHighFrameTimeSec = 0;
+    }
     this.graphics = { ...next };
     if (!this.scene || !this.camera || !this.engine) return;
 
@@ -1173,7 +1302,7 @@ export class BattlefieldController {
     this.worldController?.setGraphicsBloomEnabled(this.graphics.bloom);
     this.syncShadowGeneratorSettings();
 
-    if (this.tanks.length > 0) {
+    if (this.tanks.length > 0 && !isAdaptiveStep) {
       this.emitHud();
     }
   }
@@ -1359,6 +1488,62 @@ export class BattlefieldController {
     this.projectileMeshes.set(proj.id, mesh);
   }
 
+  private stepAdaptiveQuality(dt: number) {
+    if (this.isSoftwareGl) return;
+    if (this.adaptiveWarmupTimer > 0) {
+      this.adaptiveWarmupTimer -= dt;
+      return;
+    }
+    if (this.adaptiveCooldownTimer > 0) {
+      this.adaptiveCooldownTimer -= dt;
+      return;
+    }
+
+    if (this.avgFrameTimeMs > 23.5) {
+      this.adaptiveHighFrameTimeSec += dt;
+    } else {
+      this.adaptiveHighFrameTimeSec = Math.max(0, this.adaptiveHighFrameTimeSec - dt * 1.5);
+    }
+
+    if (this.adaptiveHighFrameTimeSec < 3.5) return;
+
+    this.adaptiveHighFrameTimeSec = 0;
+    this.adaptiveCooldownTimer = 6.0;
+
+    const tier = this.worldController?.getConfig().qualityTier ?? 'medium';
+    if (tier === 'ultra') {
+      console.log('[AdaptiveQuality] Sustained frame time > 23.5ms — stepping down Ultra -> High');
+      this.setQualityTier('high', true);
+      return;
+    }
+    if (tier === 'high') {
+      console.log('[AdaptiveQuality] Sustained frame time > 23.5ms — stepping down High -> Medium');
+      this.setQualityTier('medium', true);
+      return;
+    }
+    if (tier === 'medium') {
+      console.log('[AdaptiveQuality] Sustained frame time > 23.5ms — stepping down Medium -> Low');
+      this.setQualityTier('low', true);
+      return;
+    }
+
+    // Already on Low tier: progressively strip remaining expensive passes if user turned any on
+    const next = { ...this.graphics };
+    if (next.ssr) {
+      next.ssr = false;
+      this.applyGraphicsSettings(next, true);
+    } else if (next.planarWaterReflections) {
+      next.planarWaterReflections = false;
+      this.applyGraphicsSettings(next, true);
+    } else if (next.shadowMapSize > 512) {
+      next.shadowMapSize = 512;
+      this.applyGraphicsSettings(next, true);
+    } else if (next.ssao && next.ssaoRatio > 0.5) {
+      next.ssaoRatio = 0.5;
+      this.applyGraphicsSettings(next, true);
+    }
+  }
+
   private update(dt: number) {
     this.elapsedTime += dt;
 
@@ -1368,10 +1553,11 @@ export class BattlefieldController {
     }
 
     if (this.phase === 'title') {
+      this.worldController?.stepWaveAnimation(dt);
       this.envSyncAccum += dt;
-      if (this.envSyncAccum >= 0.5) {
+      if (this.envSyncAccum >= 0.6) {
         this.envSyncAccum = 0;
-        this.worldController?.update(0.5);
+        this.worldController?.update(0.6);
         this.syncGameplayWeatherFromWorld();
       }
       this.updateTitleCamera(dt);
@@ -1384,34 +1570,45 @@ export class BattlefieldController {
       return;
     }
 
+    this.stepAdaptiveQuality(dt);
+    this.havokManager?.stepDeferredUpdates(dt);
+    this.worldController?.stepWaveAnimation(dt);
+
+    const envInterval = this.worldController?.getConfig().qualityTier === 'low' ? 0.4 : 0.3;
     this.envSyncAccum += dt;
-    if (this.envSyncAccum >= 0.25) {
+    if (this.envSyncAccum >= envInterval) {
+      const stepDt = this.envSyncAccum;
       this.envSyncAccum = 0;
-      this.worldController?.update(0.25);
+      this.worldController?.update(stepDt);
       this.syncGameplayWeatherFromWorld();
       this.syncVfxEnvironmentContext();
     }
 
-    const windSystem = this.worldController?.getWindSystem();
-    const visualWindX = windSystem ? windSystem.getWindX() : this.weather.windX;
-    const envSnapshot = this.worldController?.getEnvironmentSnapshot();
-    const coverWindScale = envSnapshot?.vegetation?.windBendScale ?? 1.0;
-
-    // Dual-layer wind sway on destructible cover trees
-    for (const c of this.covers) {
-      if (c.destroyed || c.kind !== 'tree') continue;
-      const rig = this.coverRigs.get(c.id);
-      if (rig) {
-        const trunkTilt = windSystem
-          ? windSystem.getTreeSwayAngle(rig.swayPhase, 0.72 * coverWindScale)
-          : -(visualWindX * 0.005 * coverWindScale);
-        rig.root.rotation.z = trunkTilt;
-        if (rig.crownNode && windSystem) {
-          rig.crownNode.rotation.z = windSystem.getTreeSwayAngle(
-            rig.swayPhase + 0.6,
-            0.45 * coverWindScale
-          );
-          rig.crownNode.rotation.x = windSystem.getFoliageFlutter(rig.swayPhase) * coverWindScale;
+    // Throttle cover tree wind sway so non-windy frames skip trig + Euler updates
+    this.coverSwayAccum += dt;
+    if (this.coverSwayAccum >= 0.085) {
+      this.coverSwayAccum = 0;
+      const windSystem = this.worldController?.getWindSystem();
+      const visualWindX = windSystem ? windSystem.getWindX() : this.weather.windX;
+      if (Math.abs(visualWindX) >= 1.2 || this.weather.turbulence > 0.15) {
+        const envSnapshot = this.worldController?.getEnvironmentSnapshot();
+        const coverWindScale = envSnapshot?.vegetation?.windBendScale ?? 1.0;
+        for (const c of this.covers) {
+          if (c.destroyed || c.kind !== 'tree') continue;
+          const rig = this.coverRigs.get(c.id);
+          if (rig) {
+            const trunkTilt = windSystem
+              ? windSystem.getTreeSwayAngle(rig.swayPhase, 0.72 * coverWindScale)
+              : -(visualWindX * 0.005 * coverWindScale);
+            rig.root.rotation.z = trunkTilt;
+            if (rig.crownNode && windSystem) {
+              rig.crownNode.rotation.z = windSystem.getTreeSwayAngle(
+                rig.swayPhase + 0.6,
+                0.45 * coverWindScale
+              );
+              rig.crownNode.rotation.x = windSystem.getFoliageFlutter(rig.swayPhase) * coverWindScale;
+            }
+          }
         }
       }
     }
@@ -1488,9 +1685,10 @@ export class BattlefieldController {
     // Update Camera
     this.updateGameplayCamera(dt);
 
-    // Throttled HUD emission
+    // Throttled HUD emission: slower when idle to reduce React state clones, responsive while charging
+    const hudInterval = this.chargingPower !== null || this.activeProjectiles.length > 0 ? 0.12 : 0.22;
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.08) {
+    if (this.hudEmitAccum >= hudInterval) {
       this.hudEmitAccum = 0;
       this.emitHud();
     }
@@ -1841,8 +2039,8 @@ export class BattlefieldController {
       );
       if (mod > 0) {
         this.cratersCarved++;
-        this.recomputeTerrainColorsAndNormals();
-        this.havokManager?.rebuildTerrainCollider(this.terrainMesh);
+        this.recomputeTerrainRegion(pos.x, pos.z, spec.craterRadius);
+        this.havokManager?.markTerrainRegionDirty(pos.x, pos.z, spec.craterRadius);
         this.worldController?.notifyTerrainCrater(
           pos.x,
           pos.z,
@@ -2333,7 +2531,7 @@ export class BattlefieldController {
       studioConfig: this.worldController?.getStudioConfig(),
       diagnostics: this.getDiagnostics(),
       freeCameraActive: this.freeCameraActive,
-      qualityTier: this.worldController?.getConfig().qualityTier ?? 'high',
+      qualityTier: this.worldController?.getConfig().qualityTier ?? 'medium',
     });
   }
 

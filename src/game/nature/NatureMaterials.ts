@@ -262,9 +262,9 @@ export class NatureMaterials {
     scene: Scene,
     biome: BiomeKind,
     weather: WorldWeatherState,
-    anisotropy = 8,
+    anisotropy = 4,
     textureFactory?: ProceduralTextureFactory,
-    qualityTier: WorldQualityTier = 'high',
+    qualityTier: WorldQualityTier = 'medium',
     isSoftwareRenderer = false
   ) {
     this.isSoftwareRenderer = isSoftwareRenderer;

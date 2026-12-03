@@ -233,6 +233,178 @@ export function carveCraterInHeightmap(
   return verticesModified;
 }
 
+export interface TerrainRegionBounds {
+  minCx: number;
+  maxCx: number;
+  minRz: number;
+  maxRz: number;
+  cols: number;
+  rows: number;
+}
+
+/**
+ * Computes clamped vertex-grid bounds covering a circular crater plus a border ring
+ * so local position, normal, and vertex-color updates match full-mesh recomputation.
+ */
+export function computeTerrainRegionBounds(
+  level: Pick<LevelConfig, 'width' | 'depth' | 'gridX' | 'gridZ'>,
+  cx: number,
+  cz: number,
+  radius: number,
+  borderCells = 2
+): TerrainRegionBounds {
+  const pad = radius * 1.35 + 1.5;
+  const minCx = Math.max(
+    0,
+    Math.floor(((cx - pad) / level.width + 0.5) * level.gridX) - borderCells
+  );
+  const maxCx = Math.min(
+    level.gridX,
+    Math.ceil(((cx + pad) / level.width + 0.5) * level.gridX) + borderCells
+  );
+  const minRz = Math.max(
+    0,
+    Math.floor(((cz - pad) / level.depth + 0.5) * level.gridZ) - borderCells
+  );
+  const maxRz = Math.min(
+    level.gridZ,
+    Math.ceil(((cz + pad) / level.depth + 0.5) * level.gridZ) + borderCells
+  );
+  return {
+    minCx,
+    maxCx,
+    minRz,
+    maxRz,
+    cols: level.gridX + 1,
+    rows: level.gridZ + 1,
+  };
+}
+
+/**
+ * Incrementally updates cached position Y values and smooth area-weighted vertex normals
+ * strictly within `bounds`, avoiding full-mesh allocations and VertexData.ComputeNormals.
+ */
+export function updateTerrainRegionPositionsAndNormals(
+  heights: Float32Array,
+  positions: Float32Array,
+  normals: Float32Array,
+  level: Pick<LevelConfig, 'gridX' | 'gridZ'>,
+  bounds: TerrainRegionBounds
+): void {
+  const { minCx, maxCx, minRz, maxRz, cols } = bounds;
+  const posMinRz = Math.max(0, minRz - 1);
+  const posMaxRz = Math.min(level.gridZ, maxRz + 1);
+  const posMinCx = Math.max(0, minCx - 1);
+  const posMaxCx = Math.min(level.gridX, maxCx + 1);
+
+  for (let rz = posMinRz; rz <= posMaxRz; rz++) {
+    const rowOff = rz * cols;
+    for (let cx = posMinCx; cx <= posMaxCx; cx++) {
+      const idx = rowOff + cx;
+      positions[idx * 3 + 1] = heights[idx];
+    }
+  }
+
+  // Clear normals inside target region before accumulating adjacent triangle face normals
+  for (let rz = minRz; rz <= maxRz; rz++) {
+    const rowOff = rz * cols;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      const o = (rowOff + cx) * 3;
+      normals[o] = 0;
+      normals[o + 1] = 0;
+      normals[o + 2] = 0;
+    }
+  }
+
+  const quadMinRz = Math.max(0, minRz - 1);
+  const quadMaxRz = Math.min(level.gridZ - 1, maxRz);
+  const quadMinCx = Math.max(0, minCx - 1);
+  const quadMaxCx = Math.min(level.gridX - 1, maxCx);
+
+  const addIfInBounds = (vIdx: number, nx: number, ny: number, nz: number) => {
+    const vRz = Math.floor(vIdx / cols);
+    const vCx = vIdx - vRz * cols;
+    if (vCx >= minCx && vCx <= maxCx && vRz >= minRz && vRz <= maxRz) {
+      const o = vIdx * 3;
+      normals[o] += nx;
+      normals[o + 1] += ny;
+      normals[o + 2] += nz;
+    }
+  };
+
+  for (let rz = quadMinRz; rz <= quadMaxRz; rz++) {
+    for (let cx = quadMinCx; cx <= quadMaxCx; cx++) {
+      const a = rz * cols + cx;
+      const b = a + 1;
+      const c = (rz + 1) * cols + cx;
+      const d = c + 1;
+
+      const ax = positions[a * 3];
+      const ay = positions[a * 3 + 1];
+      const az = positions[a * 3 + 2];
+      const bx = positions[b * 3];
+      const by = positions[b * 3 + 1];
+      const bz = positions[b * 3 + 2];
+      const cxp = positions[c * 3];
+      const cyp = positions[c * 3 + 1];
+      const czp = positions[c * 3 + 2];
+      const dxp = positions[d * 3];
+      const dyp = positions[d * 3 + 1];
+      const dzp = positions[d * 3 + 2];
+
+      // Triangle 1: (a, b, c) -> (a - b) x (c - b) matches Babylon VertexData.ComputeNormals
+      const p12x = ax - bx;
+      const p12y = ay - by;
+      const p12z = az - bz;
+      const p32x = cxp - bx;
+      const p32y = cyp - by;
+      const p32z = czp - bz;
+      let n1x = p12y * p32z - p12z * p32y;
+      let n1y = p12z * p32x - p12x * p32z;
+      let n1z = p12x * p32y - p12y * p32x;
+      const len1 = Math.hypot(n1x, n1y, n1z) || 1;
+      n1x /= len1;
+      n1y /= len1;
+      n1z /= len1;
+      addIfInBounds(a, n1x, n1y, n1z);
+      addIfInBounds(b, n1x, n1y, n1z);
+      addIfInBounds(c, n1x, n1y, n1z);
+
+      // Triangle 2: (b, d, c) -> (b - d) x (c - d) matches Babylon VertexData.ComputeNormals
+      const q12x = bx - dxp;
+      const q12y = by - dyp;
+      const q12z = bz - dzp;
+      const q32x = cxp - dxp;
+      const q32y = cyp - dyp;
+      const q32z = czp - dzp;
+      let n2x = q12y * q32z - q12z * q32y;
+      let n2y = q12z * q32x - q12x * q32z;
+      let n2z = q12x * q32y - q12y * q32x;
+      const len2 = Math.hypot(n2x, n2y, n2z) || 1;
+      n2x /= len2;
+      n2y /= len2;
+      n2z /= len2;
+      addIfInBounds(b, n2x, n2y, n2z);
+      addIfInBounds(d, n2x, n2y, n2z);
+      addIfInBounds(c, n2x, n2y, n2z);
+    }
+  }
+
+  for (let rz = minRz; rz <= maxRz; rz++) {
+    const rowOff = rz * cols;
+    for (let cx = minCx; cx <= maxCx; cx++) {
+      const o = (rowOff + cx) * 3;
+      const nx = normals[o];
+      const ny = normals[o + 1];
+      const nz = normals[o + 2];
+      const len = Math.hypot(nx, ny, nz) || 1;
+      normals[o] = nx / len;
+      normals[o + 1] = ny / len;
+      normals[o + 2] = nz / len;
+    }
+  }
+}
+
 export function calculateBlastDamage(
   impact: Vec3,
   targetPos: Vec3,

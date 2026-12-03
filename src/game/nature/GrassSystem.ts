@@ -168,6 +168,10 @@ export class GrassSystem {
   private heightScaleMultiplier = 1.0;
   private qualityTier: WorldConfig['qualityTier'];
   private lodDistanceScale = 1.0;
+  private lastCamX = Number.NaN;
+  private lastCamZ = Number.NaN;
+  private lastHeightScale = 1.0;
+  private matrixDirty = true;
 
   private readonly scaleScratch = new Vector3();
   private readonly posScratch = new Vector3();
@@ -245,8 +249,16 @@ export class GrassSystem {
       }
     }
     if (changed) {
-      this.writeAllMatrices(0, 0, 0, 0, 1000);
+      this.matrixDirty = true;
+      this.writeAllMatrices(
+        0,
+        0,
+        0,
+        Number.isFinite(this.lastCamX) ? this.lastCamX : 0,
+        Number.isFinite(this.lastCamZ) ? this.lastCamZ : 1000
+      );
       this.mesh.thinInstanceBufferUpdated('matrix');
+      this.matrixDirty = false;
     }
   }
 
@@ -259,10 +271,37 @@ export class GrassSystem {
   ): void {
     if (this.placements.length === 0) return;
     this.heightScaleMultiplier = heightScaleMultiplier;
-    const minInterval = this.qualityTier === 'low' ? 0.09 : 0.032;
+
+    const minInterval =
+      this.qualityTier === 'low'
+        ? 0.26
+        : this.qualityTier === 'medium'
+          ? 0.14
+          : this.qualityTier === 'high'
+            ? 0.065
+            : 0.045;
     this.swayAccum += dt;
-    if (this.swayAccum < minInterval) return;
+    if (!this.matrixDirty && this.swayAccum < minInterval) return;
     this.swayAccum = 0;
+
+    // Skip full ThinInstance matrix buffer rewrite when wind is weak and camera hasn't moved noticeably
+    const camMovedSq = Number.isFinite(this.lastCamX)
+      ? (camX - this.lastCamX) * (camX - this.lastCamX) +
+        (camZ - this.lastCamZ) * (camZ - this.lastCamZ)
+      : Number.POSITIVE_INFINITY;
+    if (
+      !this.matrixDirty &&
+      wind.speed < 2.2 &&
+      camMovedSq < 3.24 &&
+      Math.abs(heightScaleMultiplier - this.lastHeightScale) < 0.02
+    ) {
+      return;
+    }
+
+    this.lastCamX = camX;
+    this.lastCamZ = camZ;
+    this.lastHeightScale = heightScaleMultiplier;
+    this.matrixDirty = false;
 
     this.writeAllMatrices(wind.x, wind.z, wind.elapsedSeconds, camX, camZ);
     this.mesh.thinInstanceBufferUpdated('matrix');
@@ -275,12 +314,19 @@ export class GrassSystem {
     camX: number,
     camZ: number
   ): void {
-    const baseFar = this.qualityTier === 'low' ? 120 : this.qualityTier === 'ultra' ? 220 : 165;
+    const baseFar =
+      this.qualityTier === 'low'
+        ? 78
+        : this.qualityTier === 'medium'
+          ? 106
+          : this.qualityTier === 'ultra'
+            ? 175
+            : 140;
     const farDist = baseFar * this.lodDistanceScale;
     const farDistSq = farDist * farDist;
-    const midDist = farDist * 0.68;
+    const midDist = farDist * 0.54;
     const midDistSq = midDist * midDist;
-    const nearDistSq = 82 * 82 * this.lodDistanceScale * this.lodDistanceScale;
+    const nearDistSq = 68 * 68 * this.lodDistanceScale * this.lodDistanceScale;
     const windSpeed = Math.hypot(windX, windZ);
     const windBend = Math.min(0.45, windSpeed * 0.03);
 
@@ -331,6 +377,7 @@ export class GrassSystem {
   public applyQualityConfig(config: WorldConfig): void {
     this.qualityTier = config.qualityTier;
     this.lodDistanceScale = config.lodDistanceScale ?? 1.0;
+    this.matrixDirty = true;
   }
 
   public dispose(): void {

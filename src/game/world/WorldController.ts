@@ -673,6 +673,11 @@ export class WorldController {
     }
   }
 
+  public stepWaveAnimation(dt: number): void {
+    if (this.disposed) return;
+    this.envInteraction?.stepWaveAnimation(dt);
+  }
+
   public update(dt: number): void {
     if (this.disposed) return;
 

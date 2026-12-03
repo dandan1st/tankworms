@@ -632,10 +632,21 @@ export class NatureManager {
     this.grassSystem?.update(wind, camX, camZ, dt, grassScaleFactor);
 
     // Subtle wind-responsive foliage sway on tree crowns
-    const swayInterval = this.qualityTier === 'low' ? 0.12 : 0.045;
+    const swayInterval =
+      this.qualityTier === 'low'
+        ? 0.25
+        : this.qualityTier === 'medium'
+          ? 0.14
+          : this.qualityTier === 'high'
+            ? 0.07
+            : 0.05;
     this.crownSwayAccum += dt;
     if (this.crownSwayAccum < swayInterval) return;
     this.crownSwayAccum = 0;
+
+    if (wind.speed < 1.8 && foliageFlutterScale <= 1.05 && this.treeBatches.length > 0) {
+      return;
+    }
 
     const baseLeanZ = -(wind.x * 0.0042);
     const baseLeanX = wind.z * 0.0032;
@@ -651,7 +662,7 @@ export class NatureManager {
         const inst = list[i];
         const dx = inst.x - camX;
         const dz = inst.z - camZ;
-        const band = computeDistanceLodBand(dx * dx + dz * dz, 110, 210, this.lodDistanceScale);
+        const band = computeDistanceLodBand(dx * dx + dz * dz, 85, 165, this.lodDistanceScale);
         if (band === 'culled') continue;
 
         const lodAmp = band === 'far' ? 0.35 : 1.0;

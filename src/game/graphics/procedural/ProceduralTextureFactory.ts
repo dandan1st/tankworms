@@ -48,9 +48,9 @@ export class ProceduralTextureFactory {
 
   constructor(
     scene: Scene,
-    qualityTier: WorldQualityTier = 'high',
+    qualityTier: WorldQualityTier = 'medium',
     isSoftwareRenderer = false,
-    anisotropy = 8
+    anisotropy = 4
   ) {
     this.scene = scene;
     this.size = resolveProceduralTextureSize(qualityTier, isSoftwareRenderer);

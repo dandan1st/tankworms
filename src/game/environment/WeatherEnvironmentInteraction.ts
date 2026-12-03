@@ -206,14 +206,23 @@ export class WeatherEnvironmentInteraction {
     this.lastTerrainRefreshWet = -1;
   }
 
+  public stepWaveAnimation(dt: number): void {
+    this.waterSystem.tickWaveTime(dt);
+  }
+
   public notifyTerrainCrater(
     cx: number,
     cz: number,
     radius: number,
     sampleHeight: (x: number, z: number) => number
   ): void {
-    this.waterSystem.refreshDepthMap(sampleHeight);
-    this.iceSystem.refreshDepthThresholds(sampleHeight);
+    // Only rescan full water/ice depth buffers when the crater actually touches near or below water level
+    const centerY = sampleHeight(cx, cz);
+    const effWater = this.waterSystem.getEffectiveWaterLevel();
+    if (centerY <= effWater + 4.5) {
+      this.waterSystem.refreshDepthMap(sampleHeight);
+      this.iceSystem.refreshDepthThresholds(sampleHeight);
+    }
     this.groundEffects.carveCrater(cx, cz, radius, sampleHeight);
   }
 
@@ -412,15 +421,16 @@ export class WeatherEnvironmentInteraction {
       impactScale: weatherParticlesStudio?.groundImpactScale ?? 1.0,
     });
 
-    // Throttled terrain vertex-color refresh when accumulated surface state shifts noticeably
+    // Throttled terrain vertex-color refresh only when accumulated surface state shifts significantly
     const thresh = this.config.terrainColorRefreshThreshold;
+    const autumnThresh = Math.max(0.14, thresh);
     const needsTerrainRefresh =
       this.lastTerrainRefreshWet < 0 ||
       Math.abs(surface.groundWetness - this.lastTerrainRefreshWet) >= thresh ||
       Math.abs(surface.snowAccumulation - this.lastTerrainRefreshSnow) >= thresh ||
       Math.abs(surface.sandDeposition - this.lastTerrainRefreshSand) >= thresh ||
       Math.abs(surface.soilDryness - this.lastTerrainRefreshDry) >= thresh ||
-      Math.abs(surface.autumnProgress - this.lastTerrainRefreshAutumn) >= 0.08;
+      Math.abs(surface.autumnProgress - this.lastTerrainRefreshAutumn) >= autumnThresh;
 
     if (needsTerrainRefresh) {
       this.lastTerrainRefreshWet = surface.groundWetness;

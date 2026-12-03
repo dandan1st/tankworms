@@ -32,7 +32,7 @@ export default function App() {
   });
   const [showHangar, setShowHangar] = useState(false);
   const [graphics, setGraphics] = useState<GraphicsSettings>(() =>
-    qualityProfileToGraphicsSettings('high', false)
+    qualityProfileToGraphicsSettings('medium', false)
   );
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
@@ -238,7 +238,7 @@ export default function App() {
         <PauseModal
           graphics={hud.resolvedGraphics ?? graphics}
           engineBackend={hud.engineBackend}
-          qualityTier={hud.qualityTier ?? 'high'}
+          qualityTier={hud.qualityTier ?? 'medium'}
           renderDiagnostics={hud.renderDiagnostics}
           onUpdateGraphics={handleUpdateGraphics}
           onSelectQualityTier={(tier: WorldQualityTier) => {

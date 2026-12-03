@@ -352,7 +352,7 @@ export function WorldWeatherEditor({
   diagnostics,
   renderDiagnostics,
   freeCameraActive = false,
-  qualityTier = 'high',
+  qualityTier = 'medium',
   onSetWeatherPreset,
   onSetTimeOfDay,
   onUpdateSettings,

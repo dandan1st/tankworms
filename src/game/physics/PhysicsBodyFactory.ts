@@ -12,6 +12,7 @@ import {
   Scene,
   TransformNode,
   Vector3,
+  VertexData,
 } from '@babylonjs/core';
 
 export const PHYSICS_GROUP_TERRAIN = 1 << 0;
@@ -106,6 +107,48 @@ export class PhysicsBodyFactory {
       dispose: () => {
         body.dispose();
         shape.dispose();
+      },
+    };
+  }
+
+  /**
+   * Builds a lightweight static Havok mesh collider for one coarse terrain sector
+   * so crater updates only rebuild small localized patches (~400 tris) instead of 25k+ tris.
+   */
+  public createTerrainSectorStaticBody(
+    name: string,
+    positions: Float32Array,
+    indices: Uint16Array | Int32Array
+  ): PhysicsBodyHandle | null {
+    if (!this.scene.getPhysicsEngine()) return null;
+    const sectorMesh = new Mesh(name, this.scene);
+    sectorMesh.isVisible = false;
+    sectorMesh.isPickable = false;
+    sectorMesh.doNotSerialize = true;
+
+    const vd = new VertexData();
+    vd.positions = positions;
+    vd.indices = indices;
+    vd.applyToMesh(sectorMesh, false);
+
+    const shape = new PhysicsShapeMesh(sectorMesh, this.scene);
+    shape.material = { friction: 0.82, restitution: 0.2 };
+    shape.filterMembershipMask = PHYSICS_GROUP_TERRAIN;
+    shape.filterCollideMask = PHYSICS_GROUP_DEBRIS;
+
+    const body = new PhysicsBody(sectorMesh, PhysicsMotionType.STATIC, false, this.scene);
+    body.shape = shape;
+    body.disablePreStep = true;
+    body.disableSync = true;
+    body.setMassProperties({ mass: 0 });
+
+    return {
+      body,
+      shape,
+      dispose: () => {
+        body.dispose();
+        shape.dispose();
+        sectorMesh.dispose();
       },
     };
   }

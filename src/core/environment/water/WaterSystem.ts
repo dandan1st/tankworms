@@ -453,10 +453,16 @@ export class WaterSystem {
     };
   }
 
+  public tickWaveTime(dt: number): void {
+    if (this.disposed || this.params.pause) return;
+    this.waveTime += Math.max(0, dt) * this.params.speed;
+    this.material.shaderMaterial.setFloat('time', this.waveTime);
+  }
+
   public update(dt: number): void {
     if (this.disposed) return;
-    if (!this.params.pause) {
-      this.waveTime += Math.max(0, dt) * this.params.speed;
+    if (!this.params.pause && dt > 0) {
+      this.waveTime += dt * this.params.speed;
     }
     this.syncUniforms();
   }

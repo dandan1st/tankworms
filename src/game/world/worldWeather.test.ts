@@ -112,7 +112,7 @@ test('WorldController: coordinates shared state, quality config, gameplay weathe
   const swConfig = createWorldConfig(true);
   const hwConfig = createWorldConfig(false);
   assert.equal(swConfig.qualityTier, 'low');
-  assert.equal(hwConfig.qualityTier, 'high');
+  assert.equal(hwConfig.qualityTier, 'medium');
   assert.ok(swConfig.maxWeatherParticles < hwConfig.maxWeatherParticles);
 
   const level = LEVELS[0]; // verdant-valley

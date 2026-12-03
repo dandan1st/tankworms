@@ -30,7 +30,7 @@ const QUALITY_PRESETS: Array<{ id: WorldQualityTier; label: string }> = [
 export function PauseModal({
   graphics,
   engineBackend,
-  qualityTier = 'high',
+  qualityTier = 'medium',
   renderDiagnostics,
   onUpdateGraphics,
   onSelectQualityTier,

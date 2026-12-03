@@ -350,6 +350,10 @@ export class WaterSystem {
     this.coreWater.refreshDepthMap(sampleHeight);
   }
 
+  public tickWaveTime(dt: number): void {
+    this.coreWater.tickWaveTime(dt);
+  }
+
   public triggerSplashRipple(x: number, z: number, radius = 6.5): void {
     for (let i = 0; i < this.ripples.length; i++) {
       const r = this.ripples[(this.onImpactSpawned + i) % this.ripples.length];
@@ -471,7 +475,7 @@ export class WaterSystem {
     env.toneMapOutput = toneMapOutput;
 
     this.coreWater.updateWeather(env);
-    this.coreWater.update(dt);
+    this.coreWater.update(0);
 
     // Rain-driven impact ripples over submerged water areas
     const effLevel = this.getEffectiveWaterLevel();
