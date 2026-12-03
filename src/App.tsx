@@ -63,6 +63,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (hud?.phase === 'playing') {
+      canvasRef.current?.focus();
+    }
+  }, [hud?.phase]);
+
   const handleSelectLevel = useCallback((id: string) => {
     setSelectedLevelId(id);
     controllerRef.current?.loadLevel(id, 'title');
@@ -72,6 +78,9 @@ export default function App() {
     setShowHangar(false);
     (document.activeElement as HTMLElement | null)?.blur?.();
     controllerRef.current?.startGame(selectedLevelId, livery, upgrades);
+    requestAnimationFrame(() => {
+      canvasRef.current?.focus();
+    });
   }, [selectedLevelId, livery, upgrades]);
 
   const handleChangeLivery = useCallback(

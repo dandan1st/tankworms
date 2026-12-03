@@ -411,9 +411,18 @@ export class BattlefieldController {
       this.engine.setHardwareScalingLevel(1.25);
     }
 
-    this.resizeObserver = new ResizeObserver(() => {
-      if (this.canvas && this.canvas.clientWidth > 0 && this.canvas.clientHeight > 0) {
-        this.engine?.resize();
+    let lastW = 0;
+    let lastH = 0;
+    this.resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const cr = entry.contentRect;
+        const w = cr ? cr.width : (this.canvas?.clientWidth ?? 0);
+        const h = cr ? cr.height : (this.canvas?.clientHeight ?? 0);
+        if (w > 0 && h > 0 && (Math.abs(w - lastW) > 2 || Math.abs(h - lastH) > 2)) {
+          lastW = w;
+          lastH = h;
+          this.engine?.resize();
+        }
       }
       if (this.phase === 'paused') {
         this.emitHud();
@@ -435,27 +444,15 @@ export class BattlefieldController {
     }
 
     let lastTime = performance.now();
-    let lastRenderEndMs = lastTime;
-    let lastRenderCostMs = 0;
     this.engine.runRenderLoop(() => {
       if (this.disposed || !this.scene) return;
       const now = performance.now();
-      if (this.isSoftwareGl && lastRenderCostMs > 24) {
-        const restMs = Math.min(95, Math.max(24, lastRenderCostMs * 0.55));
-        if (now - lastRenderEndMs < restMs) {
-          return;
-        }
-      }
-
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
-      const frameStart = performance.now();
       this.update(dt);
       this.scene.render();
-      lastRenderEndMs = performance.now();
-      lastRenderCostMs = lastRenderEndMs - frameStart;
     });
 
     this.emitHud();
