@@ -113,6 +113,11 @@ export interface EnvironmentDiagnostics {
   fps: number;
   avgFrameTimeMs: number;
   worstFrameTimeMs: number;
+  cpuFrameTimeMs?: number;
+  gpuRenderTimeMs?: number;
+  simulationTimeMs?: number;
+  simulationCatchupSteps?: number;
+  simulationTimeAccMs?: number;
   drawCalls: number;
   activeMeshes: number;
   totalMeshes: number;

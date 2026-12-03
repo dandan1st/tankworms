@@ -257,6 +257,19 @@ export class WorldController {
     this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.001, false);
   }
 
+  public getLodManager(): EnvironmentLODManager {
+    return this.lodManager;
+  }
+
+  public setLodDistanceScale(scale: number): void {
+    const clamped = Math.max(0.4, Math.min(2.5, scale));
+    this.lodManager.setDistanceScale(clamped);
+    this.natureManager?.applyQualityConfig({
+      ...this.config,
+      lodDistanceScale: clamped,
+    });
+  }
+
   public getEnvironmentSnapshot(): EnvironmentHudSnapshot | null {
     return this.envInteraction?.getSnapshot() ?? null;
   }

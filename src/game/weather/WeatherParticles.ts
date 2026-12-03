@@ -321,6 +321,20 @@ export class WeatherParticles {
   private readonly emitterScratch = new Vector3();
   private readonly impactEmitterScratch = new Vector3();
 
+  private readonly primaryMinEmitBoxScratch = new Vector3();
+  private readonly primaryMaxEmitBoxScratch = new Vector3();
+  private readonly primaryColor1Scratch = new Color4(1, 1, 1, 1);
+  private readonly primaryColor2Scratch = new Color4(1, 1, 1, 1);
+  private readonly primaryDir1Scratch = new Vector3();
+  private readonly primaryDir2Scratch = new Vector3();
+
+  private readonly impactMinEmitBoxScratch = new Vector3();
+  private readonly impactMaxEmitBoxScratch = new Vector3();
+  private readonly impactColor1Scratch = new Color4(1, 1, 1, 1);
+  private readonly impactColor2Scratch = new Color4(1, 1, 1, 1);
+  private readonly impactDir1Scratch = new Vector3();
+  private readonly impactDir2Scratch = new Vector3();
+
   constructor(scene: Scene, config: WorldConfig) {
     this.scene = scene;
     this.maxParticles = config.maxWeatherParticles;
@@ -384,7 +398,13 @@ export class WeatherParticles {
     this.primaryPs = new ParticleSystem('weather-primary-ps', Math.max(160, this.maxParticles), scene);
     this.primaryPs.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     this.primaryPs.particleTexture = this.textures.rain;
-    this.primaryPs.emitter = new Vector3(0, 32, 0);
+    this.primaryPs.emitter = this.emitterScratch;
+    this.primaryPs.minEmitBox = this.primaryMinEmitBoxScratch;
+    this.primaryPs.maxEmitBox = this.primaryMaxEmitBoxScratch;
+    this.primaryPs.color1 = this.primaryColor1Scratch;
+    this.primaryPs.color2 = this.primaryColor2Scratch;
+    this.primaryPs.direction1 = this.primaryDir1Scratch;
+    this.primaryPs.direction2 = this.primaryDir2Scratch;
     this.primaryPs.emitRate = 0;
 
     this.impactPs = new ParticleSystem(
@@ -394,7 +414,13 @@ export class WeatherParticles {
     );
     this.impactPs.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     this.impactPs.particleTexture = this.textures.splash;
-    this.impactPs.emitter = new Vector3(0, 0, 0);
+    this.impactPs.emitter = this.impactEmitterScratch;
+    this.impactPs.minEmitBox = this.impactMinEmitBoxScratch;
+    this.impactPs.maxEmitBox = this.impactMaxEmitBoxScratch;
+    this.impactPs.color1 = this.impactColor1Scratch;
+    this.impactPs.color2 = this.impactColor2Scratch;
+    this.impactPs.direction1 = this.impactDir1Scratch;
+    this.impactPs.direction2 = this.impactDir2Scratch;
     this.impactPs.emitRate = 0;
   }
 
@@ -480,16 +506,15 @@ export class WeatherParticles {
     const leadX = profile.type === 'sand' ? -wind.dirX * 16 : 0;
 
     this.emitterScratch.set(clampedFocusX + leadX, profile.emitterHeight, clampedFocusZ);
-    this.primaryPs.emitter = this.emitterScratch;
-    this.primaryPs.minEmitBox = new Vector3(-profile.boxHalfX, -3, -profile.boxHalfZ);
-    this.primaryPs.maxEmitBox = new Vector3(profile.boxHalfX, 5, profile.boxHalfZ);
-    this.primaryPs.color1 = new Color4(
+    this.primaryMinEmitBoxScratch.set(-profile.boxHalfX, -3, -profile.boxHalfZ);
+    this.primaryMaxEmitBoxScratch.set(profile.boxHalfX, 5, profile.boxHalfZ);
+    this.primaryColor1Scratch.set(
       profile.color1[0],
       profile.color1[1],
       profile.color1[2],
       profile.color1[3]
     );
-    this.primaryPs.color2 = new Color4(
+    this.primaryColor2Scratch.set(
       profile.color2[0],
       profile.color2[1],
       profile.color2[2],
@@ -499,8 +524,8 @@ export class WeatherParticles {
     this.primaryPs.maxSize = profile.maxSize;
     this.primaryPs.minLifeTime = profile.minLifeTime;
     this.primaryPs.maxLifeTime = profile.maxLifeTime;
-    this.primaryPs.direction1 = new Vector3(profile.minVelX, profile.minVelY, profile.minVelZ);
-    this.primaryPs.direction2 = new Vector3(profile.maxVelX, profile.maxVelY, profile.maxVelZ);
+    this.primaryDir1Scratch.set(profile.minVelX, profile.minVelY, profile.minVelZ);
+    this.primaryDir2Scratch.set(profile.maxVelX, profile.maxVelY, profile.maxVelZ);
     this.primaryPs.emitRate = profile.emitRate;
     if (!this.primaryPs.isStarted()) {
       this.primaryPs.start();
@@ -510,9 +535,8 @@ export class WeatherParticles {
     if (profile.splashEmitRate > 1) {
       const groundH = Math.max(waterLevel + 0.08, sampleGroundY(clampedFocusX, clampedFocusZ) + 0.15);
       this.impactEmitterScratch.set(clampedFocusX, groundH, clampedFocusZ);
-      this.impactPs.emitter = this.impactEmitterScratch;
-      this.impactPs.minEmitBox = new Vector3(-profile.boxHalfX * 0.72, -0.3, -profile.boxHalfZ * 0.65);
-      this.impactPs.maxEmitBox = new Vector3(profile.boxHalfX * 0.72, 1.4, profile.boxHalfZ * 0.65);
+      this.impactMinEmitBoxScratch.set(-profile.boxHalfX * 0.72, -0.3, -profile.boxHalfZ * 0.65);
+      this.impactMaxEmitBoxScratch.set(profile.boxHalfX * 0.72, 1.4, profile.boxHalfZ * 0.65);
 
       if (profile.type === 'rain') {
         this.impactPs.particleTexture = this.textures.splash;
@@ -520,30 +544,30 @@ export class WeatherParticles {
         this.impactPs.maxSize = 0.55;
         this.impactPs.minLifeTime = 0.16;
         this.impactPs.maxLifeTime = 0.3;
-        this.impactPs.direction1 = new Vector3(-0.6, 2.2, -0.6);
-        this.impactPs.direction2 = new Vector3(0.6, 4.2, 0.6);
-        this.impactPs.color1 = new Color4(0.8, 0.9, 1.0, 0.38);
-        this.impactPs.color2 = new Color4(0.7, 0.85, 0.98, 0.18);
+        this.impactDir1Scratch.set(-0.6, 2.2, -0.6);
+        this.impactDir2Scratch.set(0.6, 4.2, 0.6);
+        this.impactColor1Scratch.set(0.8, 0.9, 1.0, 0.38);
+        this.impactColor2Scratch.set(0.7, 0.85, 0.98, 0.18);
       } else if (profile.type === 'hail') {
         this.impactPs.particleTexture = this.textures.hail;
         this.impactPs.minSize = 0.16;
         this.impactPs.maxSize = 0.3;
         this.impactPs.minLifeTime = 0.22;
         this.impactPs.maxLifeTime = 0.42;
-        this.impactPs.direction1 = new Vector3(wind.x * 0.25 - 2.2, 4.5, -2.2);
-        this.impactPs.direction2 = new Vector3(wind.x * 0.25 + 2.2, 8.0, 2.2);
-        this.impactPs.color1 = new Color4(0.92, 0.97, 1.0, 0.7);
-        this.impactPs.color2 = new Color4(0.8, 0.9, 0.98, 0.4);
+        this.impactDir1Scratch.set(wind.x * 0.25 - 2.2, 4.5, -2.2);
+        this.impactDir2Scratch.set(wind.x * 0.25 + 2.2, 8.0, 2.2);
+        this.impactColor1Scratch.set(0.92, 0.97, 1.0, 0.7);
+        this.impactColor2Scratch.set(0.8, 0.9, 0.98, 0.4);
       } else if (profile.type === 'sand') {
         this.impactPs.particleTexture = this.textures.sand;
         this.impactPs.minSize = 0.45;
         this.impactPs.maxSize = 1.05;
         this.impactPs.minLifeTime = 0.55;
         this.impactPs.maxLifeTime = 1.1;
-        this.impactPs.direction1 = new Vector3(wind.x * 1.4, 0.4, wind.z * 0.8 - 1.2);
-        this.impactPs.direction2 = new Vector3(wind.x * 1.9, 2.2, wind.z * 1.0 + 1.2);
-        this.impactPs.color1 = new Color4(0.82, 0.66, 0.42, 0.26);
-        this.impactPs.color2 = new Color4(0.7, 0.54, 0.34, 0.12);
+        this.impactDir1Scratch.set(wind.x * 1.4, 0.4, wind.z * 0.8 - 1.2);
+        this.impactDir2Scratch.set(wind.x * 1.9, 2.2, wind.z * 1.0 + 1.2);
+        this.impactColor1Scratch.set(0.82, 0.66, 0.42, 0.26);
+        this.impactColor2Scratch.set(0.7, 0.54, 0.34, 0.12);
       } else {
         // Spindrift snow near ground
         this.impactPs.particleTexture = this.textures.snow;
@@ -551,10 +575,10 @@ export class WeatherParticles {
         this.impactPs.maxSize = 0.5;
         this.impactPs.minLifeTime = 0.5;
         this.impactPs.maxLifeTime = 1.0;
-        this.impactPs.direction1 = new Vector3(wind.x * 0.9, 0.3, wind.z * 0.7 - 1.0);
-        this.impactPs.direction2 = new Vector3(wind.x * 1.3, 1.8, wind.z * 0.9 + 1.0);
-        this.impactPs.color1 = new Color4(0.95, 0.98, 1.0, 0.42);
-        this.impactPs.color2 = new Color4(0.85, 0.92, 0.98, 0.2);
+        this.impactDir1Scratch.set(wind.x * 0.9, 0.3, wind.z * 0.7 - 1.0);
+        this.impactDir2Scratch.set(wind.x * 1.3, 1.8, wind.z * 0.9 + 1.0);
+        this.impactColor1Scratch.set(0.95, 0.98, 1.0, 0.42);
+        this.impactColor2Scratch.set(0.85, 0.92, 0.98, 0.2);
       }
 
       this.impactPs.emitRate = profile.splashEmitRate;

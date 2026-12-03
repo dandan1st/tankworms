@@ -83,9 +83,17 @@ export function isEmbeddedPreview(): boolean {
   }
 }
 
+export function isSoftwareRendererName(rendererName: string): boolean {
+  if (!rendererName) return false;
+  return /SwiftShader|llvmpipe|softpipe|swrast|Basic Render Driver|Google SwiftShader|\bSoftware\b/i.test(
+    rendererName
+  );
+}
+
 export function detectSoftwareWebGL2(): {
   supported: boolean;
   isSoftwareRenderer: boolean;
+  isEmbedded: boolean;
   rendererName: string;
 } {
   try {
@@ -98,6 +106,7 @@ export function detectSoftwareWebGL2(): {
       return {
         supported: false,
         isSoftwareRenderer: false,
+        isEmbedded: isEmbeddedPreview(),
         rendererName: 'unavailable',
       };
     }
@@ -106,7 +115,10 @@ export function detectSoftwareWebGL2(): {
     try {
       const dbg = gl.getExtension('WEBGL_debug_renderer_info');
       if (dbg) {
-        rendererName = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL));
+        const unmasked = gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL);
+        if (unmasked) {
+          rendererName = String(unmasked);
+        }
       }
     } catch {
       // Ignore masked renderer strings
@@ -122,21 +134,19 @@ export function detectSoftwareWebGL2(): {
     }
 
     const isEmbedded = isEmbeddedPreview();
-    const isSw =
-      isEmbedded ||
-      /SwiftShader|llvmpipe|Software|Mesa|VMWare|Basic Render Driver|Google SwiftShader/i.test(
-        rendererName
-      );
+    const isSw = isSoftwareRendererName(rendererName);
 
     return {
       supported: true,
       isSoftwareRenderer: isSw,
+      isEmbedded,
       rendererName: isEmbedded ? `${rendererName} (Embedded Preview)` : rendererName,
     };
   } catch {
     return {
       supported: false,
       isSoftwareRenderer: false,
+      isEmbedded: isEmbeddedPreview(),
       rendererName: 'unavailable',
     };
   }
@@ -396,6 +406,8 @@ export function applyWebGL2RenderingPipeline(params: {
       }
       handles.mirrorTexture.mirrorPlane = new Plane(0, -1, 0, waterLevel);
       handles.mirrorTexture.noPrePassRenderer = true;
+      // Adaptive refresh: 2nd frame on Medium or 256px texture, every frame on 512px+ when performance is solid
+      handles.mirrorTexture.refreshRate = config.waterReflectionSize <= 256 ? 2 : 1;
       if (waterMat instanceof PBRMaterial) {
         waterMat.reflectionTexture = handles.mirrorTexture;
       }
@@ -432,8 +444,9 @@ export function applyWebGL2RenderingPipeline(params: {
         [camera]
       );
       pipeline.bloomThreshold = 0.9;
-      pipeline.bloomWeight = 0.24;
-      pipeline.bloomKernel = 40;
+      pipeline.bloomWeight = 0.22;
+      pipeline.bloomKernel = config.msaaSamples >= 4 ? 32 : 24;
+      pipeline.bloomScale = 0.5;
       pipeline.imageProcessingEnabled = true;
       pipeline.imageProcessing.toneMappingEnabled = true;
       pipeline.imageProcessing.toneMappingType = 1; // ACES
@@ -461,7 +474,7 @@ export function applyWebGL2RenderingPipeline(params: {
     }
   }
 
-  // 2. Ambient Occlusion (SSAO2) - incremental lifecycle & cleaner bilateral filter
+  // 2. Ambient Occlusion (SSAO2) - incremental lifecycle & clean optimized bilateral filter
   if (config.ssao && SSAO2RenderingPipeline.IsSupported) {
     if (handles.ssaoPipeline && handles.appliedSsaoRatio !== config.ssaoRatio) {
       handles.ssaoPipeline.dispose();
@@ -472,16 +485,19 @@ export function applyWebGL2RenderingPipeline(params: {
         const ssao = new SSAO2RenderingPipeline(
           'ssao2',
           scene,
-          { ssaoRatio: config.ssaoRatio, blurRatio: 1.0 },
+          {
+            ssaoRatio: config.ssaoRatio,
+            blurRatio: config.ssaoRatio >= 1.0 ? 1.0 : 0.5,
+          },
           [camera]
         );
         ssao.radius = 1.45;
         ssao.totalStrength = 0.88;
-        ssao.samples = config.ssaoRatio >= 1.0 ? 16 : 12;
+        ssao.samples = config.ssaoRatio >= 1.0 ? 16 : config.ssaoRatio >= 0.75 ? 12 : 8;
         ssao.maxZ = 220;
         ssao.minZAspect = 0.2;
-        ssao.expensiveBlur = true;
-        ssao.bilateralSamples = 8;
+        ssao.expensiveBlur = config.ssaoRatio >= 1.0;
+        ssao.bilateralSamples = config.ssaoRatio >= 1.0 ? 8 : config.ssaoRatio >= 0.75 ? 6 : 4;
         ssao.bilateralSoften = 0.25;
         ssao.bilateralTolerance = 0.08;
         handles.ssaoPipeline = ssao;

@@ -166,6 +166,10 @@ export interface RenderPipelineDiagnostics {
   backend: 'WebGL2';
   rendererName: string;
   isSoftwareRenderer: boolean;
+  cpuFrameTimeMs?: number;
+  gpuRenderTimeMs?: number;
+  simulationTimeMs?: number;
+  simulationCatchupSteps?: number;
   drawingBufferWidth: number;
   drawingBufferHeight: number;
   cssWidth: number;

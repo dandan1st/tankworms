@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   inspectWebGL2Capabilities,
+  isSoftwareRendererName,
   resolveWebGL2RenderConfig,
   type WebGL2Capabilities,
 } from './webgl2Pipeline';
@@ -241,5 +242,41 @@ test('webgl2Pipeline & ProceduralTextureFactory: texture size scaling and opt-in
     makeCaps({ isSoftwareRenderer: true })
   );
   assert.equal(edgeSw.edgeDetection, false);
+});
+
+test('webgl2Pipeline: isSoftwareRendererName accurately discriminates software vs hardware renderers', () => {
+  // Software renderers
+  assert.equal(isSoftwareRendererName('Google SwiftShader'), true);
+  assert.equal(isSoftwareRendererName('SwiftShader Subzero'), true);
+  assert.equal(isSoftwareRendererName('llvmpipe (LLVM 12.0.0, 256 bits)'), true);
+  assert.equal(isSoftwareRendererName('softpipe'), true);
+  assert.equal(isSoftwareRendererName('swrast'), true);
+  assert.equal(isSoftwareRendererName('Microsoft Basic Render Driver'), true);
+  assert.equal(isSoftwareRendererName('Software Rasterizer'), true);
+
+  // Hardware GPUs
+  assert.equal(isSoftwareRendererName('ANGLE (NVIDIA, NVIDIA GeForce RTX 3080 Direct3D11 vs_5_0 ps_5_0, D3D11)'), false);
+  assert.equal(isSoftwareRendererName('Apple M2 Max'), false);
+  assert.equal(isSoftwareRendererName('AMD Radeon RX 6700 XT (RADV NAVI22)'), false);
+  assert.equal(isSoftwareRendererName('Intel(R) Iris(R) Xe Graphics (TGL GT2)'), false);
+  assert.equal(isSoftwareRendererName('Mesa DRI Intel(R) HD Graphics 620 (KBL GT2)'), false);
+  assert.equal(isSoftwareRendererName('WebGL2 Hardware Renderer'), false);
+});
+
+test('webgl2Pipeline: Embedded preview with hardware GPU preserves full hardware acceleration', () => {
+  const hardwareCaps = makeCaps({
+    isSoftwareRenderer: false,
+    rendererName: 'ANGLE (NVIDIA RTX 4070) (Embedded Preview)',
+    devicePixelRatio: 1,
+  });
+
+  const cfg = resolveWebGL2RenderConfig(MEDIUM_PROFILE_GRAPHICS, hardwareCaps);
+  assert.equal(cfg.hardwareScalingLevel, 1.0);
+  assert.equal(cfg.shadows, true);
+  assert.equal(cfg.shadowMapSize, 1024);
+  assert.equal(cfg.ssao, true);
+  assert.equal(cfg.ssaoRatio, 0.5);
+  assert.equal(cfg.planarWaterReflection, true);
+  assert.equal(cfg.msaaSamples, 2);
 });
 

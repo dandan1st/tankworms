@@ -165,6 +165,10 @@ export class BattlefieldController {
   private currentFps = 60;
   private avgFrameTimeMs = 16.6;
   private worstFrameTimeMs = 16.6;
+  private lastSimTimeMs = 0;
+  private lastCatchupSteps = 0;
+  private lastCpuRenderTimeMs = 0;
+  private lastCpuTotalTimeMs = 0;
   private timeAccumulator = 0;
   private readonly FIXED_DT = 1 / 60;
   private envSyncAccum = 0;
@@ -373,7 +377,8 @@ export class BattlefieldController {
     this.scene.useRightHandedSystem = false;
     this.sceneInstrumentation = new SceneInstrumentation(this.scene);
     this.sceneInstrumentation.captureActiveMeshesEvaluationTime = false;
-    this.sceneInstrumentation.captureRenderTime = false;
+    this.sceneInstrumentation.captureRenderTime = true;
+    this.sceneInstrumentation.captureFrameTime = true;
 
     this.camera = new UniversalCamera('main-cam', new Vector3(0, 32, -82), this.scene);
     this.camera.minZ = 0.5;
@@ -481,19 +486,28 @@ export class BattlefieldController {
         this.worstFrameTimeMs *= 0.99;
       }
 
-      this.timeAccumulator += clampedDt;
+      // Bound backlog to avoid spiral-of-death on background tab or giant freeze,
+      // but retain fractional remainder across frames to preserve 1:1 real-time simulation pacing.
+      const MAX_ACC_TIME = this.FIXED_DT * 6; // ~100ms cap
+      this.timeAccumulator = Math.min(this.timeAccumulator + clampedDt, MAX_ACC_TIME);
+
       let steps = 0;
-      const maxSteps = 4;
+      const maxSteps = 5;
+      const simStart = performance.now();
       while (this.timeAccumulator >= this.FIXED_DT && steps < maxSteps) {
         this.update(this.FIXED_DT);
         this.timeAccumulator -= this.FIXED_DT;
         steps++;
       }
-      if (steps === maxSteps) {
-        this.timeAccumulator = 0;
-      }
+      const simEnd = performance.now();
+      this.lastSimTimeMs = simEnd - simStart;
+      this.lastCatchupSteps = steps;
 
+      const renderStart = performance.now();
       this.scene.render();
+      const renderEnd = performance.now();
+      this.lastCpuRenderTimeMs = renderEnd - renderStart;
+      this.lastCpuTotalTimeMs = renderEnd - now;
     });
 
     this.emitHud();
@@ -1014,10 +1028,22 @@ export class BattlefieldController {
         ? Math.round((performance as any).memory.usedJSHeapSize / 1048576)
         : null;
 
+    const gpuRenderTime = this.sceneInstrumentation?.renderTimeCounter.current ?? 0;
+    const cpuFrameTimeMs = Number(this.lastCpuTotalTimeMs.toFixed(2));
+    const gpuRenderTimeMs = Number(gpuRenderTime.toFixed(2));
+    const simulationTimeMs = Number(this.lastSimTimeMs.toFixed(2));
+    const simulationCatchupSteps = this.lastCatchupSteps;
+    const simulationTimeAccMs = Number((this.timeAccumulator * 1000).toFixed(1));
+
     return {
       fps,
       avgFrameTimeMs: Number(this.avgFrameTimeMs.toFixed(2)),
       worstFrameTimeMs: Number(this.worstFrameTimeMs.toFixed(2)),
+      cpuFrameTimeMs,
+      gpuRenderTimeMs,
+      simulationTimeMs,
+      simulationCatchupSteps,
+      simulationTimeAccMs,
       drawCalls,
       activeMeshes,
       totalMeshes,
@@ -1046,12 +1072,17 @@ export class BattlefieldController {
     const ssr = this.pipelineHandles.ssrPipeline;
     const mb = this.pipelineHandles.motionBlur;
     const mirror = this.pipelineHandles.mirrorTexture;
+    const gpuRenderTime = this.sceneInstrumentation?.renderTimeCounter.current ?? 0;
 
     return {
       qualityTier: matchedTier,
       backend: 'WebGL2',
       rendererName: this.webgl2Caps.rendererName,
       isSoftwareRenderer: this.isSoftwareGl,
+      cpuFrameTimeMs: Number(this.lastCpuTotalTimeMs.toFixed(2)),
+      gpuRenderTimeMs: Number(gpuRenderTime.toFixed(2)),
+      simulationTimeMs: Number(this.lastSimTimeMs.toFixed(2)),
+      simulationCatchupSteps: this.lastCatchupSteps,
       drawingBufferWidth,
       drawingBufferHeight,
       cssWidth,
@@ -1499,16 +1530,39 @@ export class BattlefieldController {
       return;
     }
 
+    // Adaptive mirror reflection throttle: immediately run at refreshRate = 2 if frame time exceeds 21ms
+    if (this.pipelineHandles.mirrorTexture) {
+      if (this.avgFrameTimeMs > 21.0 && this.pipelineHandles.mirrorTexture.refreshRate === 1) {
+        this.pipelineHandles.mirrorTexture.refreshRate = 2;
+      } else if (this.avgFrameTimeMs < 14.0 && this.pipelineHandles.mirrorTexture.refreshRate === 2) {
+        const tier = this.worldController?.getConfig().qualityTier ?? 'medium';
+        if (tier === 'ultra' || tier === 'high') {
+          this.pipelineHandles.mirrorTexture.refreshRate = 1;
+        }
+      }
+    }
+
+    // Dynamic LOD distance scaling: tighten LOD slightly when frame times are heavy, restore when smooth
+    const lod = this.worldController?.getLodManager();
+    if (lod) {
+      const currentScale = lod.getDistanceScale();
+      if (this.avgFrameTimeMs > 22.0 && currentScale > 0.82) {
+        this.worldController?.setLodDistanceScale(Math.max(0.82, currentScale - dt * 0.08));
+      } else if (this.avgFrameTimeMs < 15.0 && currentScale < 1.0) {
+        this.worldController?.setLodDistanceScale(Math.min(1.0, currentScale + dt * 0.04));
+      }
+    }
+
     if (this.avgFrameTimeMs > 23.5) {
       this.adaptiveHighFrameTimeSec += dt;
     } else {
       this.adaptiveHighFrameTimeSec = Math.max(0, this.adaptiveHighFrameTimeSec - dt * 1.5);
     }
 
-    if (this.adaptiveHighFrameTimeSec < 3.5) return;
+    if (this.adaptiveHighFrameTimeSec < 3.2) return;
 
     this.adaptiveHighFrameTimeSec = 0;
-    this.adaptiveCooldownTimer = 6.0;
+    this.adaptiveCooldownTimer = 5.0;
 
     const tier = this.worldController?.getConfig().qualityTier ?? 'medium';
     if (tier === 'ultra') {
