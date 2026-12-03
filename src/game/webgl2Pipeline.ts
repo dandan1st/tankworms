@@ -100,9 +100,6 @@ export function detectSoftwareWebGL2(): {
       // Ignore masked renderer strings
     }
 
-    const loseCtx = gl.getExtension('WEBGL_lose_context');
-    loseCtx?.loseContext();
-
     return {
       supported: true,
       isSoftwareRenderer: /SwiftShader|llvmpipe|Software/i.test(rendererName),
@@ -123,7 +120,7 @@ export function detectSoftwareWebGL2(): {
  */
 export function createWebGL2Engine(
   canvas: HTMLCanvasElement,
-  isSoftwareRenderer: boolean
+  isSoftwareRenderer?: boolean
 ): Engine {
   const probe = detectSoftwareWebGL2();
   if (!probe.supported) {
@@ -131,6 +128,7 @@ export function createWebGL2Engine(
       'WebGL2 is required to run Iron Trajectory, but your browser or graphics driver does not support WebGL2.'
     );
   }
+  const isSw = isSoftwareRenderer ?? probe.isSoftwareRenderer;
 
   if (!canvas.width || canvas.width === 0 || !canvas.height || canvas.height === 0) {
     const w = canvas.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 800) || 800;
@@ -141,16 +139,16 @@ export function createWebGL2Engine(
 
   const engine = new Engine(
     canvas,
-    !isSoftwareRenderer,
+    !isSw,
     {
       preserveDrawingBuffer: false,
       stencil: true,
-      antialias: !isSoftwareRenderer,
+      antialias: !isSw,
       powerPreference: 'high-performance',
       disableWebGL2Support: false,
       failIfMajorPerformanceCaveat: false,
     },
-    !isSoftwareRenderer
+    !isSw
   );
 
   if (engine.webGLVersion < 2) {
