@@ -80,6 +80,7 @@ export interface WaterGeometryConfig {
   quality: WaterQualityMode;
   isSoftwareRenderer?: boolean;
   oceanRadius?: number;
+  oceanSide?: 'all' | 'left';
   sampleHeight?: (x: number, z: number) => number;
   bounds?: WaterBounds;
   cullDryThreshold?: number;

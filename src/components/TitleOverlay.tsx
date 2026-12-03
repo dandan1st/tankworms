@@ -111,7 +111,7 @@ export function TitleOverlay({
 
       {/* Bottom Theater Selector & Single-line Controls Hint */}
       <div className="relative z-10 flex flex-col gap-4">
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 pointer-events-auto max-w-5xl">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pointer-events-auto max-w-6xl">
           {levels.map((lvl, idx) => {
             const selected = lvl.id === selectedLevelId;
             return (
@@ -127,7 +127,7 @@ export function TitleOverlay({
               >
                 <div className="flex items-center justify-between text-xs text-stone-400 mb-1 font-mono-telemetry">
                   <span>0{idx + 1}.</span>
-                  <span className="capitalize">{lvl.biome}</span>
+                  <span className="capitalize">{lvl.waterBody === 'ocean' ? 'ocean shore' : lvl.biome}</span>
                 </div>
                 <div
                   className={`${lvl.typography.titleFontClass} ${lvl.typography.trackingClass} ${
@@ -138,13 +138,15 @@ export function TitleOverlay({
                   {lvl.name}
                 </div>
                 <div className="text-xs text-stone-400 mt-1 truncate">
-                  {lvl.defaultWeather === 'clear'
-                    ? 'Clear / Rain'
-                    : lvl.defaultWeather === 'sandstorm'
-                      ? 'Sandstorm'
-                      : lvl.defaultWeather === 'blizzard'
-                        ? 'Blizzard'
-                        : 'Coastal Squall'}
+                  {lvl.waterBody === 'ocean'
+                    ? 'Ocean Breeze / Rain'
+                    : lvl.defaultWeather === 'clear'
+                      ? 'Clear / Rain'
+                      : lvl.defaultWeather === 'sandstorm'
+                        ? 'Sandstorm'
+                        : lvl.defaultWeather === 'blizzard'
+                          ? 'Blizzard'
+                          : 'Coastal Squall'}
                 </div>
               </button>
             );

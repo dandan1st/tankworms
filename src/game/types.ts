@@ -139,6 +139,9 @@ export interface LevelConfig {
   defaultWeather: WeatherType;
   typography: LevelTypography;
   seed: number;
+  spawnXs?: [number, number, number, number];
+  waterBody?: 'ocean' | 'coastal' | 'lake' | 'river';
+  oceanSide?: 'all' | 'left';
 }
 
 export interface GraphicsSettings {

@@ -241,7 +241,7 @@ export class WaterSystem {
     this.qualityTier = config.qualityTier;
     this.isSoftwareRenderer = config.isSoftwareRenderer;
 
-    const kind = inferWaterBodyKind(level.biome, level.id);
+    const kind = inferWaterBodyKind(level.biome, level.id, level.waterBody);
     this.coreWater = new CoreWaterSystem({
       scene,
       geometry: {
@@ -251,11 +251,16 @@ export class WaterSystem {
         depth: level.depth,
         quality: config.qualityTier,
         isSoftwareRenderer: config.isSoftwareRenderer,
-        oceanRadius: kind === 'coastal' ? 560 : undefined,
+        oceanRadius: kind === 'ocean' ? 850 : kind === 'coastal' ? 560 : undefined,
+        oceanSide: level.oceanSide ?? 'all',
         sampleHeight,
       },
       initialPreset:
-        level.defaultWeather === 'rain' ? 'storm' : kind === 'coastal' ? 'open-sea' : 'calm',
+        level.defaultWeather === 'rain'
+          ? 'storm'
+          : kind === 'ocean' || kind === 'coastal'
+            ? 'open-sea'
+            : 'calm',
     });
 
     // Pooled ThinInstance rain & impact ripple rings riding the water surface

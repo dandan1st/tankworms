@@ -21,7 +21,8 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controllerRef = useRef<BattlefieldController | null>(null);
 
-  const [selectedLevelId, setSelectedLevelId] = useState<string>(LEVELS[0].id);
+  const defaultLevelId = LEVELS.find((l) => l.id === 'pacific-beachhead')?.id ?? LEVELS[0].id;
+  const [selectedLevelId, setSelectedLevelId] = useState<string>(defaultLevelId);
   const [livery, setLivery] = useState<TankLivery>(LIVERY_PRESETS[0]);
   const [upgrades, setUpgrades] = useState<TankUpgrades>({
     armorLevel: 1,
@@ -43,8 +44,8 @@ export default function App() {
 
     const params = new URLSearchParams(window.location.search);
     const autostart = params.get('autostart') === '1';
-    const initialLevel = params.get('level') ?? LEVELS[0].id;
-    const validLevel = LEVELS.some((l) => l.id === initialLevel) ? initialLevel : LEVELS[0].id;
+    const initialLevel = params.get('level') ?? defaultLevelId;
+    const validLevel = LEVELS.some((l) => l.id === initialLevel) ? initialLevel : defaultLevelId;
     setSelectedLevelId(validLevel);
 
     const initialPhase = autostart ? 'playing' : 'title';

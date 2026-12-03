@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { LEVELS } from './levels';
+import { sampleHeightFromGrid } from './ballistics';
+import { generateLevelCover, generateLevelHeightmap, getLevelById, LEVELS } from './levels';
 import {
   checkWinnerTeam,
   computeAIFiringSolution,
@@ -72,3 +73,48 @@ test('AI firing solver produces valid angles and power toward opposing team', ()
   assert.ok(solution.barrelPitchRad >= 0.15 && solution.barrelPitchRad <= 1.3);
   assert.ok(solution.power >= 25 && solution.power <= 100);
 });
+
+test('Pacific Beachhead sea-shore level puts dominant ocean on left side and all tanks on sandy shore', () => {
+  const level = getLevelById('pacific-beachhead');
+  assert.equal(level.id, 'pacific-beachhead');
+  assert.equal(level.biome, 'sand');
+  assert.equal(level.waterBody, 'ocean');
+  assert.equal(level.oceanSide, 'left');
+
+  const heights = generateLevelHeightmap(level);
+  const sampleH = (x: number, z: number) => sampleHeightFromGrid(heights, level, x, z);
+
+  // Left half (x <= -22) must be submerged ocean across foreground, combat lane, and background
+  for (const x of [-95, -60, -30, -22]) {
+    for (const z of [-42, 0, 42]) {
+      assert.ok(
+        sampleH(x, z) < level.waterLevel - 0.5,
+        `Expected underwater ocean at (${x}, ${z}), got ${sampleH(x, z)}`
+      );
+    }
+  }
+
+  // All 4 tanks spawn safely above water on the sandy shore
+  const tanks = createTankSquads(
+    LIVERY_PRESETS[0],
+    { armorLevel: 0, barrelLevel: 0, engineLevel: 0, ballisticsLevel: 0 },
+    sampleH,
+    false,
+    level.spawnXs
+  );
+  assert.equal(tanks.length, 4);
+  for (const t of tanks) {
+    assert.ok(
+      t.y >= level.waterLevel + 1.5,
+      `Tank ${t.id} at x=${t.x} must sit on dry sandy shore (y=${t.y}, water=${level.waterLevel})`
+    );
+  }
+
+  // Shore cover objects remain strictly above waterLevel
+  const covers = generateLevelCover(level, sampleH);
+  assert.ok(covers.length >= 6);
+  for (const c of covers) {
+    assert.ok(c.y >= level.waterLevel + 0.35, `Cover ${c.id} must not spawn underwater`);
+  }
+});
+

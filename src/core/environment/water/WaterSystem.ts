@@ -523,9 +523,7 @@ export class WaterSystem {
     const innerRadius =
       kind === 'lake' || kind === 'river'
         ? 1000.0
-        : kind === 'coastal'
-          ? Math.max(this.geometryConfig.width, this.geometryConfig.depth) * 0.56
-          : 25.0;
+        : Math.max(this.geometryConfig.width, this.geometryConfig.depth) * 0.56;
     m.setFloat('uShoreDampDepth', scale.shoreDampDepth);
     m.setFloat('uCellSize', this.geometryData.cellSize);
     m.setFloat('uInnerRadius', innerRadius);

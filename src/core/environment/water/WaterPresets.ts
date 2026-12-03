@@ -113,8 +113,11 @@ export function normalizeWaterPresetId(preset: string): WaterPresetId {
 
 export function inferWaterBodyKind(
   biome: 'grass' | 'sand' | 'snow' | 'coastal',
-  levelId?: string
+  levelId?: string,
+  explicitWaterBody?: WaterBodyKind
 ): WaterBodyKind {
+  if (explicitWaterBody) return explicitWaterBody;
+  if (levelId === 'pacific-beachhead' || levelId === 'sea-shore') return 'ocean';
   if (biome === 'coastal' || levelId === 'iron-archipelago') return 'coastal';
   if (biome === 'grass' || levelId === 'verdant-valley') return 'river';
   return 'lake';

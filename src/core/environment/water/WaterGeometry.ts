@@ -121,24 +121,58 @@ export function buildWaterGeometryData(config: WaterGeometryConfig): WaterGeomet
     nx = N;
     nz = N;
     const R = config.oceanRadius ?? 900;
-    cellSize = (config.width / N) * 1.4;
+    const hasTerrain = Boolean(config.sampleHeight);
+    const innerHalfX = halfArenaX + 20;
+    const innerHalfZ = halfArenaZ + 20;
+    cellSize = hasTerrain
+      ? (innerHalfX * 2) / (N * 0.66)
+      : (config.width / N) * 1.4;
 
     for (let j = 0; j <= N; j++) {
       const v = (j / N) * 2 - 1;
-      const wz = Math.sign(v) * Math.pow(Math.abs(v), 2.35) * R;
+      const wz = hasTerrain
+        ? warpCoastalCoordinate(v, innerHalfZ, R)
+        : Math.sign(v) * Math.pow(Math.abs(v), 2.35) * R;
       for (let i = 0; i <= N; i++) {
         const u = (i / N) * 2 - 1;
-        const wx = Math.sign(u) * Math.pow(Math.abs(u), 2.35) * R;
+        const wx = hasTerrain
+          ? warpCoastalCoordinate(u, innerHalfX, R)
+          : Math.sign(u) * Math.pow(Math.abs(u), 2.35) * R;
         const inTerrain =
           config.sampleHeight &&
           Math.abs(wx) <= halfArenaX + 2 &&
           Math.abs(wz) <= halfArenaZ + 2;
-        const groundH = inTerrain ? config.sampleHeight!(wx, wz) : config.waterLevel - 14;
-        const depth = inTerrain ? config.waterLevel - groundH : 14;
+
+        let groundH: number;
+        let depth: number;
+        let openSea = 0;
+
+        if (inTerrain) {
+          groundH = config.sampleHeight!(wx, wz);
+          depth = config.waterLevel - groundH;
+        } else if (config.oceanSide === 'left' && config.sampleHeight) {
+          const cx = Math.max(-halfArenaX, Math.min(halfArenaX, wx));
+          const cz = Math.max(-halfArenaZ, Math.min(halfArenaZ, wz));
+          const edgeH = config.sampleHeight(cx, cz);
+          if (wx <= halfArenaX * 0.35 && edgeH <= maxGroundHeightToKeep) {
+            groundH = config.waterLevel - 14;
+            depth = 14;
+            openSea = 1;
+          } else {
+            groundH = Math.max(maxGroundHeightToKeep + 1.5, edgeH);
+            depth = config.waterLevel - groundH;
+            openSea = 0;
+          }
+        } else {
+          groundH = config.waterLevel - 14;
+          depth = 14;
+          openSea = 1;
+        }
+
         rawPos.push(wx, 0, wz);
         rawUvs.push(depth, 1.0);
         rawBaseGround.push(groundH);
-        rawOpenSea.push(inTerrain ? 0 : 1);
+        rawOpenSea.push(openSea);
       }
     }
   } else if (config.kind === 'coastal') {

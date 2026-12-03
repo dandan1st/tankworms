@@ -34,7 +34,8 @@ export function createTankSquads(
   playerLivery: TankLivery,
   playerUpgrades: TankUpgrades,
   sampleHeight: (x: number, z: number) => number,
-  twoPlayerLocal = false
+  twoPlayerLocal = false,
+  spawnXs: readonly [number, number, number, number] = [-68, -46, 46, 68]
 ): TankState[] {
   const enemyLivery =
     LIVERY_PRESETS.find((l) => l.id !== playerLivery.id && l.id === 'crimson') ??
@@ -69,7 +70,7 @@ export function createTankSquads(
       name: 'Vanguard-01',
       team: 'player',
       isAI: false,
-      x: -68,
+      x: spawnXs[0],
       z: 0,
       headingRad: 0,
       livery: playerLivery,
@@ -82,7 +83,7 @@ export function createTankSquads(
       name: 'Ironclad-A',
       team: 'enemy',
       isAI: !twoPlayerLocal,
-      x: 46,
+      x: spawnXs[2],
       z: 0,
       headingRad: Math.PI,
       livery: enemyLivery,
@@ -95,7 +96,7 @@ export function createTankSquads(
       name: 'Vanguard-02',
       team: 'player',
       isAI: false,
-      x: -46,
+      x: spawnXs[1],
       z: 0,
       headingRad: 0,
       livery: {
@@ -111,7 +112,7 @@ export function createTankSquads(
       name: 'Ironclad-B',
       team: 'enemy',
       isAI: !twoPlayerLocal,
-      x: 68,
+      x: spawnXs[3],
       z: 0,
       headingRad: Math.PI,
       livery: enemyLivery,
@@ -148,16 +149,18 @@ export function createWeatherForLevel(
       ? level.defaultWeather
       : pool[Math.floor(randomFn() * pool.length) % pool.length];
 
-  const windDir = randomFn() < 0.5 ? -1 : 1;
+  const windDir =
+    level.waterBody === 'ocean' ? (randomFn() < 0.72 ? 1 : -1) : randomFn() < 0.5 ? -1 : 1;
   if (type === 'clear') {
-    const speed = 1.5 + randomFn() * 5.5;
+    const speed =
+      level.waterBody === 'ocean' ? 5.5 + randomFn() * 5.0 : 1.5 + randomFn() * 5.5;
     return {
       type,
-      label: 'Clear Skies',
+      label: level.waterBody === 'ocean' ? 'Coastal Sea Breeze' : 'Clear Skies',
       windX: Number((windDir * speed).toFixed(1)),
       windZ: Number(((randomFn() - 0.5) * 2.0).toFixed(1)),
       visibilityFog: 0.1,
-      wetness: level.biome === 'coastal' ? 0.35 : 0.05,
+      wetness: level.biome === 'coastal' ? 0.35 : level.waterBody === 'ocean' ? 0.24 : 0.05,
       snowCoverage: level.biome === 'snow' ? 0.85 : 0.0,
       turbulence: 0.05,
     };

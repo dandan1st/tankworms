@@ -125,6 +125,40 @@ export const LEVELS: LevelConfig[] = [
     },
     seed: 443,
   },
+  {
+    id: 'pacific-beachhead',
+    name: 'Pacific Beachhead',
+    theater: 'Sector 05 · Outer Surfline',
+    biome: 'sand',
+    description:
+      'Golden coastal sandbars overlooking a vast rolling western ocean. Fight along the windswept shore and dunes while surf crashes on your left flank.',
+    width: 220,
+    depth: 110,
+    gridX: 160,
+    gridZ: 80,
+    waterLevel: -0.2,
+    sunDirection: [-0.62, -0.58, 0.52],
+    sunColor: [1.0, 0.92, 0.78],
+    sunIntensity: 3.0,
+    skyTopColor: [0.14, 0.37, 0.68],
+    skyHorizonColor: [0.74, 0.85, 0.94],
+    fogColor: [0.68, 0.8, 0.89],
+    fogDensity: 0.0019,
+    allowedWeathers: ['clear', 'rain'],
+    defaultWeather: 'clear',
+    typography: {
+      titleFontClass: 'font-display-tactical',
+      trackingClass: 'tracking-wide',
+      caseStyle: 'uppercase',
+      accentColor: '#22d3ee',
+      badgeColor: '#0891b2',
+      subtitle: 'Western Ocean Surfline · Sandy Shore & Coastal Dunes',
+    },
+    seed: 557,
+    spawnXs: [2, 22, 62, 84],
+    waterBody: 'ocean',
+    oceanSide: 'left',
+  },
 ];
 
 function seededNoise(x: number, z: number, seed: number): number {
@@ -177,8 +211,32 @@ export function generateLevelHeightmap(level: LevelConfig): Float32Array {
       const nz = vz * 0.028;
 
       let h = fbm(nx, nz, level.seed) * 7.5;
+      let vistaScale = 1.0;
 
-      if (level.biome === 'grass') {
+      if (level.oceanSide === 'left' && level.waterBody === 'ocean') {
+        // Sweeping coastline along X ≈ -8: dominant deep open ocean on left (-X), sandy shore & dunes on right (+X)
+        const coastX = -8 + Math.sin(vz * 0.055) * 3.8 - vz * 0.12;
+        const dx = vx - coastX;
+
+        if (dx <= 0) {
+          const seaDist = -dx;
+          const shelfDrop = seaDist * 0.25 + Math.pow(seaDist / 26, 1.35) * 2.8;
+          const seabedRipple = Math.sin(vx * 0.18 + vz * 0.08) * 0.15;
+          h = level.waterLevel - 0.12 - Math.min(10.5, shelfDrop) + seabedRipple;
+          vistaScale = 0;
+        } else {
+          const shoreRise = 1 - Math.exp(-dx / 20);
+          const duneMask = Math.min(1, Math.max(0, (dx - 8) / 34));
+          const duneWave =
+            (Math.sin(vx * 0.058 + vz * 0.032) * 1.9 +
+              Math.cos(vx * 0.031 - vz * 0.022) * 1.4) *
+            duneMask;
+          const sandDetail = fbm(nx * 0.9, nz * 0.9, level.seed) * 2.2 * duneMask;
+          const inlandLift = Math.max(0, dx - 32) * 0.048;
+          h = level.waterLevel + 0.05 + shoreRise * 4.2 + inlandLift + Math.abs(duneWave) * 0.65 + sandDetail;
+          vistaScale = Math.min(1, Math.max(0, (dx - 10) / 38));
+        }
+      } else if (level.biome === 'grass') {
         // River dip near center x=0, twin elevated plateaus on left/right
         const riverDip = Math.exp(-(vx * vx) / (2 * 14 * 14)) * 7.8;
         const hillLeft = Math.exp(-((vx + 48) * (vx + 48)) / (2 * 26 * 26)) * 5.8;
@@ -205,15 +263,22 @@ export function generateLevelHeightmap(level: LevelConfig): Float32Array {
 
       // Flatten slightly along the combat lane Z~0 so tanks have playable footing,
       // while boosting majestic background mountain ridges at +Z
-      const combatSmooth = h * (0.78 + 0.22 * (1 - laneMask));
-      const vistaBoost = backRidge * backRidge * (18 + fbm(nx * 1.4, nz * 1.4, level.seed + 99) * 10);
+      const combatSmooth =
+        level.oceanSide === 'left' && vistaScale === 0
+          ? h
+          : h * (0.78 + 0.22 * (1 - laneMask));
+      const vistaBoost =
+        vistaScale *
+        backRidge *
+        backRidge *
+        (18 + fbm(nx * 1.4, nz * 1.4, level.seed + 99) * 10);
 
       heights[rz * cols + cx] = combatSmooth + vistaBoost;
     }
   }
 
-  // Ensure smooth spawn pads for Player 1 (-68), Player 2 (-46), Enemy 1 (+46), Enemy 2 (+68) along Z=0
-  const spawnXs = [-68, -46, 46, 68];
+  // Ensure smooth spawn pads for all 4 tanks along Z=0
+  const spawnXs = level.spawnXs ?? [-68, -46, 46, 68];
   for (const sx of spawnXs) {
     const padRadius = 9;
     let centerSum = 0;
@@ -254,18 +319,31 @@ export function generateLevelCover(
   const objects: CoverObject[] = [];
   let idx = 0;
 
-  // Tactical cover along combat lane Z in [-7, +7] (avoiding spawn pads at +-46, +-68)
-  const coverSpots: Array<{ x: number; z: number; kind: CoverObject['kind'] }> = [
-    { x: -32, z: 0.4, kind: 'bunker' },
-    { x: -24, z: -1.8, kind: 'sandbags' },
-    { x: -16, z: 1.2, kind: 'crate' },
-    { x: 0, z: 0.2, kind: level.biome === 'coastal' ? 'bunker' : 'rock' },
-    { x: 16, z: -1.1, kind: 'crate' },
-    { x: 24, z: 1.5, kind: 'sandbags' },
-    { x: 32, z: -0.4, kind: 'bunker' },
-    { x: -57, z: 2.8, kind: 'sandbags' },
-    { x: 57, z: -2.6, kind: 'sandbags' },
-  ];
+  const spawnXs = level.spawnXs ?? [-68, -46, 46, 68];
+
+  // Tactical cover along combat lane Z in [-7, +7] (avoiding spawn pads)
+  const coverSpots: Array<{ x: number; z: number; kind: CoverObject['kind'] }> =
+    level.oceanSide === 'left'
+      ? [
+          { x: 11, z: 0.9, kind: 'sandbags' },
+          { x: 31, z: -1.3, kind: 'crate' },
+          { x: 38, z: 0.5, kind: 'bunker' },
+          { x: 45, z: -1.1, kind: 'sandbags' },
+          { x: 52, z: 1.5, kind: 'crate' },
+          { x: 73, z: -2.2, kind: 'sandbags' },
+          { x: 94, z: 1.8, kind: 'bunker' },
+        ]
+      : [
+          { x: -32, z: 0.4, kind: 'bunker' },
+          { x: -24, z: -1.8, kind: 'sandbags' },
+          { x: -16, z: 1.2, kind: 'crate' },
+          { x: 0, z: 0.2, kind: level.biome === 'coastal' ? 'bunker' : 'rock' },
+          { x: 16, z: -1.1, kind: 'crate' },
+          { x: 24, z: 1.5, kind: 'sandbags' },
+          { x: 32, z: -0.4, kind: 'bunker' },
+          { x: -57, z: 2.8, kind: 'sandbags' },
+          { x: 57, z: -2.6, kind: 'sandbags' },
+        ];
 
   for (const spot of coverSpots) {
     const y = sampleHeight(spot.x, spot.z);
@@ -301,7 +379,7 @@ export function generateLevelCover(
     const y = sampleHeight(rx, rz);
     if (y < level.waterLevel + 0.5) continue;
     // Keep away from spawn pads
-    if (Math.abs(rz) < 6 && (Math.abs(Math.abs(rx) - 46) < 9 || Math.abs(Math.abs(rx) - 68) < 9)) {
+    if (Math.abs(rz) < 6 && spawnXs.some((sx) => Math.abs(rx - sx) < 9)) {
       continue;
     }
     const kind: CoverObject['kind'] =

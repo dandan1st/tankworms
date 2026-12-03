@@ -368,7 +368,7 @@ export class BattlefieldController {
 
     this.camera = new UniversalCamera('main-cam', new Vector3(0, 32, -82), this.scene);
     this.camera.minZ = 0.5;
-    this.camera.maxZ = 650;
+    this.camera.maxZ = 1400;
     this.camera.fov = 0.78;
 
     this.worldController = new WorldController(this.level, this.isSoftwareGl);
@@ -646,7 +646,13 @@ export class BattlefieldController {
     this.recomputeTerrainColorsAndNormals();
 
     // Squads
-    this.tanks = createTankSquads(this.playerLivery, this.playerUpgrades, sampleH);
+    this.tanks = createTankSquads(
+      this.playerLivery,
+      this.playerUpgrades,
+      sampleH,
+      false,
+      this.level.spawnXs
+    );
     this.activeTankId = this.tanks[0].id;
 
     for (const t of this.tanks) {
@@ -705,6 +711,17 @@ export class BattlefieldController {
       this.worldController?.setWaterReflectionTexture(this.pipelineHandles.mirrorTexture);
     }
     this.refreshMirrorRenderList();
+    if (this.phase === 'title' && this.camera) {
+      if (this.level.oceanSide === 'left') {
+        this.camPos.set(-34, 16.5, -46);
+        this.camTarget.set(10, 2.2, 1);
+      } else {
+        this.camPos.set(-44, 13.5, -34);
+        this.camTarget.set(-8, 2.8, 0);
+      }
+      this.camera.position.copyFrom(this.camPos);
+      this.camera.setTarget(this.camTarget);
+    }
     this.emitHud();
   }
 
@@ -2123,10 +2140,19 @@ export class BattlefieldController {
   private updateTitleCamera(dt: number) {
     if (!this.camera) return;
     const t = this.elapsedTime * 0.22;
-    // Frame the hero tanks and bunkers across the valley right on initial load
-    const focusX = -26 + Math.sin(t) * 24;
-    const desiredPos = new Vector3(focusX - 18, 13.5 + Math.cos(t * 0.8) * 2.5, -34);
-    const desiredTarget = new Vector3(focusX + 18, 2.8, 0);
+    let desiredPos: Vector3;
+    let desiredTarget: Vector3;
+    if (this.level.oceanSide === 'left') {
+      // Frame the dominant open ocean on the left alongside the vanguard tanks on the sandy shore
+      const focusX = -6 + Math.sin(t) * 14;
+      desiredPos = new Vector3(focusX - 28, 16.5 + Math.cos(t * 0.8) * 2.2, -46);
+      desiredTarget = new Vector3(focusX + 16, 2.2, 1);
+    } else {
+      // Frame the hero tanks and bunkers across the valley right on initial load
+      const focusX = -26 + Math.sin(t) * 24;
+      desiredPos = new Vector3(focusX - 18, 13.5 + Math.cos(t * 0.8) * 2.5, -34);
+      desiredTarget = new Vector3(focusX + 18, 2.8, 0);
+    }
     const damp = 1 - Math.exp(-3.2 * dt);
     this.camPos = Vector3.Lerp(this.camPos, desiredPos, damp);
     this.camTarget = Vector3.Lerp(this.camTarget, desiredTarget, damp);

@@ -70,12 +70,12 @@ export function isScenicPlacementSafe(
   y: number,
   waterLevel: number,
   covers: readonly CoverObject[],
-  minCoverClearance = 3.8
+  minCoverClearance = 3.8,
+  spawnXs: readonly number[] = [-68, -46, 46, 68]
 ): boolean {
   if (y < waterLevel + 0.35) return false;
   if (Math.abs(z) < 7.5) return false;
 
-  const spawnXs = [-68, -46, 46, 68];
   for (const sx of spawnXs) {
     if (Math.hypot(x - sx, z) < 11.5) return false;
   }
@@ -330,7 +330,8 @@ export class NatureManager {
             : 10 + rzRand * (halfD - 10);
 
         const ry = sampleHeight(rx, rz);
-        if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 4.2)) continue;
+        const spawnXs = level.spawnXs ?? [-68, -46, 46, 68];
+        if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 4.2, spawnXs)) continue;
         if (sampleNormalY(rx, rz) < 0.74) continue;
 
         const varRand = seededRandom(level.seed, seedIdx * 17 + 4) - 0.5;
@@ -455,11 +456,12 @@ export class NatureManager {
         const rz = (seededRandom(level.seed + seedOffset, i * 13 + 2) * 2 - 1) * (level.depth * 0.44);
         const ry = sampleHeight(rx, rz);
 
+        const spawnXs = level.spawnXs ?? [-68, -46, 46, 68];
         if (allowNearLane) {
           if (Math.abs(rz) < 5.5) continue;
-          if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 2.8)) continue;
+          if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 2.8, spawnXs)) continue;
         } else {
-          if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 3.2)) continue;
+          if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 3.2, spawnXs)) continue;
         }
 
         if (sampleNormalY(rx, rz) < minNormalY) continue;
@@ -558,7 +560,8 @@ export class NatureManager {
       if (sampleNormalY(rx, rz) < 0.78) continue;
 
       let blocked = false;
-      for (const sx of [-68, -46, 46, 68]) {
+      const spawnXs = level.spawnXs ?? [-68, -46, 46, 68];
+      for (const sx of spawnXs) {
         if (Math.hypot(rx - sx, rz) < 9.5) {
           blocked = true;
           break;

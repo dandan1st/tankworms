@@ -95,6 +95,7 @@ test('inferWaterBodyKind maps Tankworms biomes accurately', () => {
   assert.equal(inferWaterBodyKind('grass', 'verdant-valley'), 'river');
   assert.equal(inferWaterBodyKind('sand', 'scorched-dunes'), 'lake');
   assert.equal(inferWaterBodyKind('snow', 'glacial-ridge'), 'lake');
+  assert.equal(inferWaterBodyKind('sand', 'pacific-beachhead', 'ocean'), 'ocean');
 });
 
 test('WaterGeometry: generates optimized ocean, coastal, and bounded basin meshes well below 400x400', () => {
@@ -126,6 +127,26 @@ test('WaterGeometry: generates optimized ocean, coastal, and bounded basin meshe
   });
   assert.ok(coastalGeo.triangleCount > 500);
   assert.ok(coastalGeo.vertexCount < 15000);
+
+  const leftOceanGeo = buildWaterGeometryData({
+    kind: 'ocean',
+    waterLevel: -0.2,
+    width: 220,
+    depth: 110,
+    quality: 'high',
+    oceanRadius: 850,
+    oceanSide: 'left',
+    sampleHeight: (x) => (x < -8 ? -5.0 : 4.5),
+  });
+  let hasFarLeftSea = false;
+  let hasFarRightOpenSea = false;
+  for (let i = 0; i < leftOceanGeo.vertexCount; i++) {
+    const vx = leftOceanGeo.positions[i * 3];
+    if (vx < -200 && leftOceanGeo.isOpenSeaVertex[i] === 1) hasFarLeftSea = true;
+    if (vx > 140 && leftOceanGeo.isOpenSeaVertex[i] === 1) hasFarRightOpenSea = true;
+  }
+  assert.equal(hasFarLeftSea, true, 'Dominant left ocean stretches to far-left horizon');
+  assert.equal(hasFarRightOpenSea, false, 'Dry right-side mainland does not spawn open-sea vertices');
 
   const oceanSw = buildWaterGeometryData({
     kind: 'ocean',
@@ -208,4 +229,5 @@ test('WaterSystem: integrates presets, wind, environment weather state, and wave
   scene.dispose();
   engine.dispose();
 });
+
 
