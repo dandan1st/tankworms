@@ -55,6 +55,12 @@ import { AssetLoader } from './graphics/loaders/AssetLoader';
 import { ProceduralTextureFactory } from './graphics/procedural/ProceduralTextureFactory';
 import { createTerrainPBRCustomMaterial } from './nature/NatureMaterials';
 import { BabylonUIManager } from './ui/BabylonUIManager';
+import { HavokManager } from './physics/HavokManager';
+import { DebrisPhysics } from './physics/DebrisPhysics';
+import { DestructionPhysics } from './physics/DestructionPhysics';
+import { VFXMaterials } from './vfx/VFXMaterials';
+import { VFXManager } from './vfx/VFXManager';
+import { resolveCoverImpactSurface, type ImpactSurfaceKind } from './vfx/ImpactVFX';
 import type { TimeOfDayPreset } from './atmosphere/SunSystem';
 import type {
   WeatherOverrideParams,
@@ -101,33 +107,6 @@ import {
   type TankUpgrades,
   type WeatherState,
 } from './types';
-
-interface DebrisShard {
-  mesh: Mesh;
-  vx: number;
-  vy: number;
-  vz: number;
-  rx: number;
-  ry: number;
-  life: number;
-  maxLife: number;
-  active: boolean;
-}
-
-interface ShockwaveRing {
-  mesh: Mesh;
-  mat: StandardMaterial;
-  life: number;
-  maxLife: number;
-  maxScale: number;
-  active: boolean;
-}
-
-interface SmokeCloudVisual {
-  zoneId: string;
-  root: TransformNode;
-  puffs: Mesh[];
-}
 
 interface AirstrikeSequence {
   active: boolean;
@@ -198,7 +177,6 @@ export class BattlefieldController {
   private covers: CoverObject[] = [];
   private coverRigs: Map<string, CoverRig> = new Map();
   private smokeZones: SmokeZone[] = [];
-  private smokeVisuals: SmokeCloudVisual[] = [];
 
   private activeProjectiles: ProjectileState[] = [];
   private projectileMeshes: Map<string, Mesh> = new Map();
@@ -215,8 +193,10 @@ export class BattlefieldController {
   };
 
   private worldController: WorldController | null = null;
-  private debrisPool: DebrisShard[] = [];
-  private shockwavePool: ShockwaveRing[] = [];
+  private havokManager: HavokManager | null = null;
+  private debrisPhysics: DebrisPhysics | null = null;
+  private destructionPhysics: DestructionPhysics | null = null;
+  private vfxManager: VFXManager | null = null;
   private flashLight: PointLight | null = null;
   private flashTimer = 0;
 
@@ -393,6 +373,33 @@ export class BattlefieldController {
     this.assetLoader = new AssetLoader(this.scene);
     this.babylonUI = new BabylonUIManager(this.scene);
 
+    const tier = this.worldController.getConfig().qualityTier;
+    this.havokManager = new HavokManager(this.scene, tier, this.isSoftwareGl);
+    const vfxMaterials = new VFXMaterials(this.scene);
+    this.debrisPhysics = new DebrisPhysics(this.scene, this.havokManager, vfxMaterials);
+    this.destructionPhysics = new DestructionPhysics(this.havokManager, this.debrisPhysics);
+    this.vfxManager = new VFXManager({
+      scene: this.scene,
+      debrisPhysics: this.debrisPhysics,
+      materials: vfxMaterials,
+      tier,
+      isSoftwareRenderer: this.isSoftwareGl,
+      sampleTerrainHeight: (x, z) => sampleHeightFromGrid(this.heights, this.level, x, z),
+    });
+    this.havokManager.onReady(() => {
+      if (this.disposed) return;
+      this.havokManager?.rebuildTerrainCollider(this.terrainMesh);
+      this.havokManager?.syncStaticCoverColliders(
+        this.covers,
+        (id) => this.coverRigs.get(id)?.root
+      );
+      this.havokManager?.syncTankShields(
+        this.tanks,
+        (id) => this.tankRigs.get(id)?.root
+      );
+    });
+    this.havokManager.startAsyncInit();
+
     this.setupLighting();
     this.setupSharedTextures();
     this.setupPools();
@@ -428,15 +435,27 @@ export class BattlefieldController {
     }
 
     let lastTime = performance.now();
+    let lastRenderEndMs = lastTime;
+    let lastRenderCostMs = 0;
     this.engine.runRenderLoop(() => {
       if (this.disposed || !this.scene) return;
       const now = performance.now();
+      if (this.isSoftwareGl && lastRenderCostMs > 24) {
+        const restMs = Math.min(95, Math.max(24, lastRenderCostMs * 0.55));
+        if (now - lastRenderEndMs < restMs) {
+          return;
+        }
+      }
+
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
       const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
 
+      const frameStart = performance.now();
       this.update(dt);
       this.scene.render();
+      lastRenderEndMs = performance.now();
+      lastRenderCostMs = lastRenderEndMs - frameStart;
     });
 
     this.emitHud();
@@ -531,52 +550,6 @@ export class BattlefieldController {
       this.arcDots.push(dot);
     }
 
-    // Debris shard pool
-    const shardMat = new PBRMaterial('debris-mat', this.scene);
-    shardMat.albedoColor = new Color3(0.32, 0.28, 0.22);
-    shardMat.roughness = 0.9;
-    shardMat.metallic = 0.1;
-
-    for (let i = 0; i < 64; i++) {
-      const m = MeshBuilder.CreateBox(`shard-${i}`, { size: 0.55 }, this.scene);
-      m.material = shardMat;
-      m.isVisible = false;
-      this.debrisPool.push({
-        mesh: m,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        rx: 0,
-        ry: 0,
-        life: 0,
-        maxLife: 1,
-        active: false,
-      });
-    }
-
-    // Shockwave ring pool
-    for (let i = 0; i < 10; i++) {
-      const ring = MeshBuilder.CreateTorus(
-        `shock-${i}`,
-        { diameter: 2.0, thickness: 0.18, tessellation: 28 },
-        this.scene
-      );
-      const mat = new StandardMaterial(`shock-mat-${i}`, this.scene);
-      mat.emissiveColor = new Color3(1.0, 0.62, 0.22);
-      mat.disableLighting = true;
-      mat.alpha = 0.85;
-      ring.material = mat;
-      ring.isVisible = false;
-      this.shockwavePool.push({
-        mesh: ring,
-        mat,
-        life: 0,
-        maxLife: 0.5,
-        maxScale: 8,
-        active: false,
-      });
-    }
-
     this.strikeJet = buildStrikeJet(this.scene);
   }
 
@@ -596,7 +569,11 @@ export class BattlefieldController {
     this.lastEventBanner = null;
     this.userOrbitOffset.set(0, 0, 0);
 
-    // Clear old projectiles, tanks, cover, smoke
+    // Clear old projectiles, tanks, cover, smoke, and physics/VFX state
+    this.havokManager?.clearLevelColliders();
+    this.destructionPhysics?.resetLevel();
+    this.vfxManager?.resetLevel();
+
     this.activeProjectiles = [];
     this.projectileMeshes.forEach((m) => m.dispose());
     this.projectileMeshes.clear();
@@ -608,8 +585,6 @@ export class BattlefieldController {
     this.coverRigs.clear();
 
     this.smokeZones = [];
-    this.smokeVisuals.forEach((s) => s.root.dispose());
-    this.smokeVisuals = [];
 
     this.terrainMesh?.dispose();
     this.terrainMat?.dispose();
@@ -675,6 +650,18 @@ export class BattlefieldController {
       );
       this.coverRigs.set(c.id, crig);
     }
+
+    // Build Havok physics colliders for terrain, static cover, and tank shells
+    this.havokManager?.rebuildTerrainCollider(this.terrainMesh);
+    this.havokManager?.syncStaticCoverColliders(
+      this.covers,
+      (id) => this.coverRigs.get(id)?.root
+    );
+    this.havokManager?.syncTankShields(
+      this.tanks,
+      (id) => this.tankRigs.get(id)?.root
+    );
+    this.syncVfxEnvironmentContext();
 
     // Attach active MirrorTexture to rebuilt WaterSystem & GroundEffects puddles
     const activeWaterMat = this.worldController?.getWaterMaterial() ?? null;
@@ -854,7 +841,9 @@ export class BattlefieldController {
     const drawCalls = this.sceneInstrumentation?.drawCallsCounter.current ?? 0;
     const activeMeshes = this.scene?.getActiveMeshes().length ?? 0;
     const totalMeshes = this.scene?.meshes.length ?? 0;
-    const activeParticles = this.worldController?.getActiveParticleCount() ?? 0;
+    const activeParticles =
+      (this.worldController?.getActiveParticleCount() ?? 0) +
+      (this.vfxManager?.getActiveParticleCount() ?? 0);
     const vegetationInstances = this.worldController?.getVegetationCounts() ?? {
       trees: 0,
       shrubs: 0,
@@ -1000,6 +989,9 @@ export class BattlefieldController {
 
   public setQualityTier(tier: WorldQualityTier): void {
     this.worldController?.setQualityTier(tier);
+    this.havokManager?.setQuality(tier, this.isSoftwareGl);
+    this.debrisPhysics?.syncQuality();
+    this.vfxManager?.setQuality(tier, this.isSoftwareGl);
     const profile = getEnvironmentQualityProfile(tier, this.isSoftwareGl);
     this.syncTextureAnisotropy(profile.anisotropy);
     const gSettings = qualityProfileToGraphicsSettings(profile, this.isSoftwareGl);
@@ -1017,6 +1009,9 @@ export class BattlefieldController {
     const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
     const sampleNY = (x: number, z: number) => sampleTerrainNormal(sampleH, x, z).y;
     this.worldController?.applyFullStudioPreset(payload, this.covers, sampleH, sampleNY);
+    this.havokManager?.setQuality(payload.qualityTier, this.isSoftwareGl);
+    this.debrisPhysics?.syncQuality();
+    this.vfxManager?.setQuality(payload.qualityTier, this.isSoftwareGl);
     const profile = getEnvironmentQualityProfile(payload.qualityTier, this.isSoftwareGl);
     this.syncTextureAnisotropy(profile.anisotropy);
     const gSettings = qualityProfileToGraphicsSettings(profile, this.isSoftwareGl);
@@ -1261,10 +1256,14 @@ export class BattlefieldController {
     this.activeProjectiles.push(proj);
     this.chargingPower = null;
 
-    // Recoil & muzzle flash
+    // Recoil & directional muzzle blast VFX
     const rig = this.tankRigs.get(active.id);
     if (rig) rig.recoilOffset = 0.55;
-    this.spawnBurst(origin, new Color3(1.0, 0.72, 0.25), 10, 2.2);
+    this.vfxManager?.triggerMuzzleFlash({
+      origin: new Vector3(origin.x, origin.y, origin.z),
+      forwardDir: new Vector3(velocity.x, velocity.y, velocity.z),
+      powerScale: active.power / 100,
+    });
     this.triggerFlash(origin, 18);
     this.shakeTrauma = Math.min(1, this.shakeTrauma + 0.35);
     soundEngine.playFire(active.selectedAmmo);
@@ -1316,6 +1315,7 @@ export class BattlefieldController {
     if (this.phase !== 'paused' && this.phase !== 'gameover') {
       this.worldController?.update(dt);
       this.syncGameplayWeatherFromWorld();
+      this.syncVfxEnvironmentContext();
     }
 
     const windSystem = this.worldController?.getWindSystem();
@@ -1342,7 +1342,7 @@ export class BattlefieldController {
       }
     }
 
-    // Update debris, shockwave pools & Babylon GUI world callouts
+    // Update Havok debris physics, VFX subsystems & Babylon GUI world callouts
     this.updateEffects(dt);
     this.babylonUI?.update(dt);
 
@@ -1467,16 +1467,8 @@ export class BattlefieldController {
           });
         }
 
-        // Reactive terrain tread dust/sand/snow particles
-        if (Math.random() < 0.45) {
-          const dustCol =
-            this.level.biome === 'sand'
-              ? new Color3(0.84, 0.72, 0.5)
-              : this.level.biome === 'snow'
-                ? new Color3(0.9, 0.95, 1.0)
-                : new Color3(0.45, 0.4, 0.3);
-          this.spawnBurst({ x: tank.x - moveDir * 1.8, y: tank.y + 0.3, z: tank.z }, dustCol, 2, 1.1);
-        }
+        // Reactive terrain tread dust/sand/snow & engine exhaust particles
+        this.vfxManager?.emitTankDrivingEffects(tank, moveDir, dt);
 
         this.treadSoundCooldown -= dt;
         if (this.treadSoundCooldown <= 0) {
@@ -1488,12 +1480,24 @@ export class BattlefieldController {
         if (tank.y < this.level.waterLevel - 1.15) {
           tank.hp = 0;
           tank.alive = false;
-          this.spawnBurst({ x: tank.x, y: this.level.waterLevel, z: tank.z }, new Color3(0.7, 0.88, 1.0), 14, 3.8);
+          this.havokManager?.removeTankShield(tank.id);
+          const waterPos = new Vector3(tank.x, this.level.waterLevel, tank.z);
+          this.vfxManager?.triggerExplosion({
+            origin: waterPos,
+            normal: Vector3.Up(),
+            radius: 9.0,
+            intensity: 0.95,
+            hitWater: true,
+            onFlash: (o, s) => this.triggerFlash(o, s),
+          });
           soundEngine.playExplosion(0.9, true);
           this.setBanner(`${tank.name} submerged in deep water!`);
           this.impactHoldTimer = 0.9;
         }
       }
+    } else {
+      // Idle diesel exhaust wisps
+      this.vfxManager?.emitTankDrivingEffects(tank, 0, dt);
     }
 
     // Barrel Pitch (W / S or ArrowUp / ArrowDown)
@@ -1543,7 +1547,8 @@ export class BattlefieldController {
 
   private syncTankRig(tank: TankState, rig: TankRig) {
     rig.root.position.set(tank.x, tank.y, tank.z);
-    rig.root.setEnabled(tank.alive);
+    const submerged = tank.y < this.level.waterLevel - 0.85;
+    rig.root.setEnabled(tank.alive || !submerged);
 
     // Align chassis to terrain slope normal
     const normal = sampleTerrainNormal(
@@ -1563,8 +1568,19 @@ export class BattlefieldController {
       0, 0, 0, 1
     );
     rig.chassis.rotationQuaternion = Quaternion.FromRotationMatrix(rotMat);
-    rig.turret.rotation.y = -tank.turretYawRad;
-    rig.barrelPivot.rotation.z = tank.barrelPitchRad;
+    if (tank.alive) {
+      rig.turret.rotation.y = -tank.turretYawRad;
+      rig.barrelPivot.rotation.z = tank.barrelPitchRad;
+    } else {
+      // Charred wreck appearance on destroyed tanks
+      rig.selectionRing.isVisible = false;
+      rig.turret.rotation.y = -tank.turretYawRad + 0.18;
+      rig.barrelPivot.rotation.z = -0.14;
+      rig.hullMaterial.albedoColor.set(0.24, 0.22, 0.21);
+      rig.hullMaterial.roughness = 0.92;
+      rig.hullMaterial.metallic = 0.25;
+      rig.accentMaterial.albedoColor.set(0.18, 0.16, 0.15);
+    }
   }
 
   private updateArcPreview(active: TankState | undefined) {
@@ -1621,7 +1637,9 @@ export class BattlefieldController {
         const subs = spawnClusterSubmunitions(proj);
         this.projectileMeshes.get(proj.id)?.dispose();
         this.projectileMeshes.delete(proj.id);
-        this.spawnBurst(proj.position, new Color3(1.0, 0.72, 0.25), 8, 2.0);
+        this.vfxManager?.triggerClusterSplit(
+          new Vector3(proj.position.x, proj.position.y, proj.position.z)
+        );
         soundEngine.playFire('he');
         for (const sub of subs) {
           this.spawnProjectileVisual(sub);
@@ -1633,9 +1651,11 @@ export class BattlefieldController {
       const mesh = this.projectileMeshes.get(proj.id);
       if (mesh) {
         mesh.position.set(proj.position.x, proj.position.y, proj.position.z);
-        if (Math.random() < 0.55) {
-          this.spawnBurst(proj.position, new Color3(0.85, 0.85, 0.88), 1, 0.55);
-        }
+        this.vfxManager?.emitProjectileTrail(
+          new Vector3(proj.position.x, proj.position.y, proj.position.z),
+          proj.ammoType,
+          dt
+        );
       }
 
       // Check out-of-bounds
@@ -1667,13 +1687,13 @@ export class BattlefieldController {
       }
 
       // Check collision with destructible cover
-      let hitCover = false;
+      let hitCoverObj: CoverObject | null = null;
       if (!hitTank) {
         for (const c of this.covers) {
           if (c.destroyed) continue;
           const horiz = Math.hypot(proj.position.x - c.x, proj.position.z - c.z);
           if (horiz < c.radius * 0.85 && proj.position.y >= c.y && proj.position.y <= c.y + c.height) {
-            hitCover = true;
+            hitCoverObj = c;
             break;
           }
         }
@@ -1688,10 +1708,17 @@ export class BattlefieldController {
       const hitWater = proj.position.y <= this.level.waterLevel && terrainY < this.level.waterLevel;
       const hitGround = proj.position.y <= terrainY;
 
-      if (hitTank || hitCover || hitGround || hitWater) {
+      if (hitTank || hitCoverObj || hitGround || hitWater) {
         mesh?.dispose();
         this.projectileMeshes.delete(proj.id);
-        this.resolveImpact(proj, hitWater);
+        const surface: ImpactSurfaceKind = hitTank
+          ? 'tankArmor'
+          : hitCoverObj
+            ? resolveCoverImpactSurface(hitCoverObj.kind)
+            : hitWater
+              ? 'water'
+              : 'ground';
+        this.resolveImpact(proj, hitWater, surface);
       } else {
         survivors.push(proj);
       }
@@ -1700,9 +1727,14 @@ export class BattlefieldController {
     this.activeProjectiles = survivors;
   }
 
-  private resolveImpact(proj: ProjectileState, hitWater: boolean) {
+  private resolveImpact(
+    proj: ProjectileState,
+    hitWater: boolean,
+    impactSurface: ImpactSurfaceKind = hitWater ? 'water' : 'ground'
+  ) {
     const spec = AMMO_SPECS[proj.ammoType];
     const pos = proj.position;
+    const blastVec = new Vector3(pos.x, pos.y, pos.z);
 
     if (proj.ammoType === 'airstrike' && !proj.isSubmunition) {
       // Trigger supersonic strike jet flyover!
@@ -1724,7 +1756,6 @@ export class BattlefieldController {
 
     if (proj.ammoType === 'smoke') {
       this.spawnSmokeZone(pos.x, pos.y, pos.z, spec.blastRadius);
-      this.spawnBurst(pos, new Color3(0.85, 0.88, 0.92), 18, 4.5);
       soundEngine.playExplosion(0.55, false);
       this.setBanner('Smoke Screen Deployed');
       this.impactFocusPoint = new Vector3(pos.x, pos.y + 2, pos.z);
@@ -1746,6 +1777,7 @@ export class BattlefieldController {
       if (mod > 0) {
         this.cratersCarved++;
         this.recomputeTerrainColorsAndNormals();
+        this.havokManager?.rebuildTerrainCollider(this.terrainMesh);
         this.worldController?.notifyTerrainCrater(
           pos.x,
           pos.z,
@@ -1759,13 +1791,38 @@ export class BattlefieldController {
       this.worldController?.notifyWaterImpact(pos.x, pos.z, spec.blastRadius);
     }
 
-    // Visual Explosion & Shockwave
-    const blastColor = hitWater
-      ? new Color3(0.75, 0.9, 1.0)
-      : new Color3(1.0, 0.56, 0.14);
-    this.spawnBurst(pos, blastColor, hitWater ? 18 : 24, spec.blastRadius * 0.55);
-    this.spawnShockwave(pos, spec.blastRadius);
-    this.triggerFlash(pos, hitWater ? 6 : 26);
+    const groundNormalRaw = hitWater
+      ? { x: 0, y: 1, z: 0 }
+      : sampleTerrainNormal(
+          (x, z) => sampleHeightFromGrid(this.heights, this.level, x, z),
+          pos.x,
+          pos.z
+        );
+    const groundNormal = new Vector3(groundNormalRaw.x, groundNormalRaw.y, groundNormalRaw.z);
+
+    // Unified Multi-Stage Procedural Explosion + Havok Radial Impulse
+    this.debrisPhysics?.applyBlastImpulseToActive(
+      blastVec,
+      spec.blastRadius * 1.4,
+      proj.isSubmunition ? 16 : 26,
+      this.covers
+    );
+    this.vfxManager?.triggerExplosion({
+      origin: blastVec,
+      normal: groundNormal,
+      radius: spec.blastRadius,
+      intensity: proj.isSubmunition ? 0.72 : 1.0,
+      hitWater,
+      isSubmunition: proj.isSubmunition,
+      allowSecondaryBlasts: proj.ammoType === 'he' || proj.ammoType === 'airstrike',
+      covers: this.covers,
+      onFlash: (o, s) => this.triggerFlash(o, s),
+    });
+    this.vfxManager?.triggerSurfaceImpact({
+      surface: impactSurface,
+      origin: blastVec,
+      intensity: proj.isSubmunition ? 0.72 : 1.0,
+    });
     this.shakeTrauma = Math.min(1, this.shakeTrauma + (proj.isSubmunition ? 0.25 : 0.65));
     soundEngine.playExplosion(proj.isSubmunition ? 0.6 : 1.05, hitWater);
 
@@ -1780,7 +1837,13 @@ export class BattlefieldController {
           c.destroyed = true;
           this.coverDestroyed++;
           this.coverRigs.get(c.id)?.root.setEnabled(false);
-          this.spawnBurst({ x: c.x, y: c.y + 1.5, z: c.z }, new Color3(0.45, 0.42, 0.36), 12, 3.2);
+          this.destructionPhysics?.handleCoverDestroyed({
+            cover: c,
+            blastOrigin: blastVec,
+            blastRadius: spec.blastRadius,
+            biome: this.level.biome,
+            covers: this.covers,
+          });
         } else {
           // Reseat cover onto cratered ground
           c.y = sampleHeightFromGrid(this.heights, this.level, c.x, c.z);
@@ -1824,10 +1887,32 @@ export class BattlefieldController {
         t.y = sampleHeightFromGrid(this.heights, this.level, t.x, t.z);
 
         if (t.hp <= 0 || t.y < this.level.waterLevel - 1.2) {
+          const submerged = t.y < this.level.waterLevel - 1.2;
           t.hp = 0;
           t.alive = false;
           if (attacker && attacker.id !== t.id) attacker.kills++;
-          this.spawnBurst({ x: t.x, y: t.y + 1.2, z: t.z }, new Color3(1.0, 0.45, 0.1), 28, 5.2);
+
+          const wreckPos = new Vector3(t.x, t.y + 0.6, t.z);
+          this.destructionPhysics?.handleTankDestroyed({
+            tank: t,
+            blastOrigin: blastVec,
+            blastRadius: spec.blastRadius,
+            covers: this.covers,
+          });
+          this.vfxManager?.triggerExplosion({
+            origin: wreckPos,
+            normal: Vector3.Up(),
+            radius: 10.5,
+            intensity: 1.15,
+            hitWater: submerged,
+            allowSecondaryBlasts: !submerged,
+            covers: this.covers,
+            onFlash: (o, s) => this.triggerFlash(o, s),
+          });
+          if (!submerged) {
+            this.vfxManager?.startBurningWreck(t.id, new Vector3(t.x, t.y, t.z));
+          }
+
           this.setBanner(`${t.name} Destroyed!`);
           this.babylonUI?.showImpactCallout({
             text: 'DESTROYED!',
@@ -1895,25 +1980,7 @@ export class BattlefieldController {
     if (!this.scene) return;
     const zoneId = `smoke-${Date.now()}`;
     this.smokeZones.push({ id: zoneId, x, y, z, radius, turnsRemaining: 3 });
-
-    const root = new TransformNode(zoneId, this.scene);
-    root.position.set(x, y + 1.4, z);
-    const mat = new PBRMaterial(`smoke-mat-${zoneId}`, this.scene);
-    mat.albedoColor = new Color3(0.76, 0.8, 0.85);
-    mat.roughness = 0.98;
-    mat.metallic = 0;
-    mat.alpha = 0.56;
-
-    const puffs: Mesh[] = [];
-    for (let i = 0; i < 8; i++) {
-      const puff = MeshBuilder.CreateSphere(`puff-${zoneId}-${i}`, { diameter: 5.5 + (i % 3) * 1.8 }, this.scene);
-      puff.parent = root;
-      const angle = (i / 8) * Math.PI * 2;
-      puff.position.set(Math.cos(angle) * (i % 2 === 0 ? 3.2 : 1.4), (i % 3) * 1.3, Math.sin(angle) * 2.4);
-      puff.material = mat;
-      puffs.push(puff);
-    }
-    this.smokeVisuals.push({ zoneId, root, puffs });
+    this.vfxManager?.createSmokeZone(zoneId, new Vector3(x, y, z), radius);
   }
 
   private advanceTurn() {
@@ -1931,13 +1998,9 @@ export class BattlefieldController {
     const expired = this.smokeZones.filter((s) => s.turnsRemaining <= 0).map((s) => s.id);
     if (expired.length > 0) {
       this.smokeZones = this.smokeZones.filter((s) => s.turnsRemaining > 0);
-      this.smokeVisuals = this.smokeVisuals.filter((v) => {
-        if (expired.includes(v.zoneId)) {
-          v.root.dispose();
-          return false;
-        }
-        return true;
-      });
+      for (const id of expired) {
+        this.vfxManager?.removeSmokeZone(id);
+      }
     }
 
     const nextId = getNextAliveTankId(this.tanks, this.activeTankId);
@@ -1961,43 +2024,23 @@ export class BattlefieldController {
     this.emitHud();
   }
 
-  private spawnBurst(origin: { x: number; y: number; z: number }, color: Color3, count: number, speedScale: number) {
-    let spawned = 0;
-    for (const d of this.debrisPool) {
-      if (d.active) continue;
-      d.active = true;
-      d.life = 0;
-      d.maxLife = 0.45 + Math.random() * 0.55;
-      d.mesh.position.set(origin.x, origin.y, origin.z);
-      d.mesh.scaling.setAll(0.45 + Math.random() * 0.85);
-      (d.mesh.material as PBRMaterial).albedoColor = color;
-      d.mesh.isVisible = true;
-      const theta = Math.random() * Math.PI * 2;
-      const up = 0.45 + Math.random() * 1.1;
-      const spd = (1.5 + Math.random() * 3.8) * speedScale;
-      d.vx = Math.cos(theta) * spd * 0.6;
-      d.vy = up * spd;
-      d.vz = Math.sin(theta) * spd * 0.6;
-      d.rx = (Math.random() - 0.5) * 10;
-      d.ry = (Math.random() - 0.5) * 10;
-      spawned++;
-      if (spawned >= count) break;
-    }
-  }
-
-  private spawnShockwave(origin: { x: number; y: number; z: number }, maxRadius: number) {
-    for (const s of this.shockwavePool) {
-      if (s.active) continue;
-      s.active = true;
-      s.life = 0;
-      s.maxLife = 0.45;
-      s.maxScale = maxRadius * 0.85;
-      s.mesh.position.set(origin.x, origin.y + 0.35, origin.z);
-      s.mesh.scaling.setAll(0.4);
-      s.mat.alpha = 0.9;
-      s.mesh.isVisible = true;
-      break;
-    }
+  private syncVfxEnvironmentContext() {
+    if (!this.vfxManager) return;
+    const ww = this.worldController?.getWeatherState();
+    const wind = this.worldController?.getWindSample();
+    const sunProfile = this.worldController?.getSkyManager()?.getLatestSunProfile();
+    const ambientLightScale = sunProfile
+      ? Math.max(0.32, Math.min(1.15, sunProfile.directIntensityScale * 0.85 + sunProfile.sunVisibility * 0.25))
+      : 1.0;
+    this.vfxManager.syncEnvironmentContext({
+      biome: this.level.biome,
+      windX: wind ? wind.x : this.weather.windX,
+      windZ: wind ? wind.z : this.weather.windZ,
+      wetness: ww ? ww.groundWetness : this.weather.wetness,
+      snowCoverage: ww ? ww.snowCoverage : this.weather.snowCoverage,
+      ambientLightScale,
+      fogTint: this.scene?.fogColor ?? new Color3(0.75, 0.8, 0.85),
+    });
   }
 
   private triggerFlash(origin: { x: number; y: number; z: number }, intensity: number) {
@@ -2015,37 +2058,14 @@ export class BattlefieldController {
       }
     }
 
-    for (const d of this.debrisPool) {
-      if (!d.active) continue;
-      d.life += dt;
-      if (d.life >= d.maxLife) {
-        d.active = false;
-        d.mesh.isVisible = false;
-        continue;
-      }
-      d.vy -= 18 * dt;
-      d.mesh.position.x += d.vx * dt;
-      d.mesh.position.y += d.vy * dt;
-      d.mesh.position.z += d.vz * dt;
-      d.mesh.rotation.x += d.rx * dt;
-      d.mesh.rotation.y += d.ry * dt;
-      const fade = 1 - d.life / d.maxLife;
-      d.mesh.scaling.setAll(Math.max(0.05, fade));
-    }
-
-    for (const s of this.shockwavePool) {
-      if (!s.active) continue;
-      s.life += dt;
-      if (s.life >= s.maxLife) {
-        s.active = false;
-        s.mesh.isVisible = false;
-        continue;
-      }
-      const t = s.life / s.maxLife;
-      const sc = 0.5 + t * s.maxScale;
-      s.mesh.scaling.set(sc, 1, sc);
-      s.mat.alpha = (1 - t) * 0.85;
-    }
+    const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
+    this.debrisPhysics?.update(
+      dt,
+      this.camera ? this.camera.position : this.camPos,
+      sampleH,
+      this.level.waterLevel
+    );
+    this.vfxManager?.update(dt);
 
     if (this.shakeTrauma > 0) {
       this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.75);
@@ -2362,6 +2382,13 @@ export class BattlefieldController {
     this.sceneInstrumentation = null;
     this.shadowGenerator?.dispose();
     this.shadowGenerator = null;
+    this.vfxManager?.dispose();
+    this.vfxManager = null;
+    this.debrisPhysics?.dispose();
+    this.debrisPhysics = null;
+    this.destructionPhysics = null;
+    this.havokManager?.dispose();
+    this.havokManager = null;
     this.babylonUI?.dispose();
     this.babylonUI = null;
     this.assetLoader?.dispose();

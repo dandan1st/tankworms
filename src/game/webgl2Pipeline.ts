@@ -2,6 +2,7 @@ import {
   DefaultRenderingPipeline,
   DirectionalLight,
   Engine,
+  GlowLayer,
   MirrorTexture,
   MotionBlurPostProcess,
   PBRMaterial,
@@ -58,6 +59,7 @@ export interface WebGL2PipelineHandles {
   motionBlur: MotionBlurPostProcess | null;
   edgeDetection?: EdgeDetectionPostProcess | null;
   mirrorTexture: MirrorTexture | null;
+  glowLayer?: GlowLayer | null;
   appliedHdr?: boolean;
   appliedSsaoRatio?: number;
   appliedMirrorSize?: number;
@@ -295,6 +297,8 @@ export function resolveWebGL2RenderConfig(
 }
 
 export function disposeWebGL2PostPipelines(handles: WebGL2PipelineHandles): void {
+  handles.glowLayer?.dispose();
+  handles.glowLayer = null;
   handles.defaultPipeline?.dispose();
   handles.defaultPipeline = null;
   handles.ssaoPipeline?.dispose();
@@ -523,6 +527,30 @@ export function applyWebGL2RenderingPipeline(params: {
   } else if (handles.edgeDetection) {
     handles.edgeDetection.dispose();
     handles.edgeDetection = null;
+  }
+
+  // 6. Single Shared GlowLayer for incandescent fireballs, embers, sparks, and muzzle flashes
+  const shouldGlow = config.bloom && !caps.isSoftwareRenderer;
+  if (shouldGlow) {
+    if (!handles.glowLayer) {
+      try {
+        const glow = new GlowLayer('main-glow', scene, {
+          mainTextureFixedSize: config.msaaSamples >= 4 ? 512 : 256,
+          blurKernelSize: config.msaaSamples >= 4 ? 36 : 24,
+        });
+        glow.intensity = 0.42;
+        handles.glowLayer = glow;
+      } catch {
+        handles.glowLayer = null;
+      }
+    }
+    if (handles.glowLayer) {
+      handles.glowLayer.isEnabled = true;
+      handles.glowLayer.intensity = config.msaaSamples >= 4 ? 0.44 : 0.36;
+    }
+  } else if (handles.glowLayer) {
+    handles.glowLayer.dispose();
+    handles.glowLayer = null;
   }
 
   // Ensure resolvedSettings accurately reflects actual active handles
