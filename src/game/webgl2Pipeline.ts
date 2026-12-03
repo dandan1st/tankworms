@@ -8,6 +8,7 @@ import {
   PBRMaterial,
   Plane,
   Scene,
+  ShaderMaterial,
   SSAO2RenderingPipeline,
   SSRRenderingPipeline,
   UniversalCamera,
@@ -73,6 +74,15 @@ export class WebGL2UnavailableError extends Error {
   }
 }
 
+export function isEmbeddedPreview(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top || window.frameElement !== null;
+  } catch {
+    return true;
+  }
+}
+
 export function detectSoftwareWebGL2(): {
   supported: boolean;
   isSoftwareRenderer: boolean;
@@ -102,10 +112,26 @@ export function detectSoftwareWebGL2(): {
       // Ignore masked renderer strings
     }
 
+    try {
+      const loseCtx = gl.getExtension('WEBGL_lose_context');
+      if (loseCtx) {
+        loseCtx.loseContext();
+      }
+    } catch {
+      // Ignore cleanup errors
+    }
+
+    const isEmbedded = isEmbeddedPreview();
+    const isSw =
+      isEmbedded ||
+      /SwiftShader|llvmpipe|Software|Mesa|VMWare|Basic Render Driver|Google SwiftShader/i.test(
+        rendererName
+      );
+
     return {
       supported: true,
-      isSoftwareRenderer: /SwiftShader|llvmpipe|Software/i.test(rendererName),
-      rendererName,
+      isSoftwareRenderer: isSw,
+      rendererName: isEmbedded ? `${rendererName} (Embedded Preview)` : rendererName,
     };
   } catch {
     return {
@@ -317,7 +343,7 @@ export function applyWebGL2RenderingPipeline(params: {
   scene: Scene;
   camera: UniversalCamera;
   engine: Engine;
-  waterMat: PBRMaterial | null;
+  waterMat: PBRMaterial | ShaderMaterial | null;
   waterLevel: number;
   sunLight: DirectionalLight | null;
   requested: GraphicsSettings;
@@ -370,10 +396,14 @@ export function applyWebGL2RenderingPipeline(params: {
       }
       handles.mirrorTexture.mirrorPlane = new Plane(0, -1, 0, waterLevel);
       handles.mirrorTexture.noPrePassRenderer = true;
-      waterMat.reflectionTexture = handles.mirrorTexture;
+      if (waterMat instanceof PBRMaterial) {
+        waterMat.reflectionTexture = handles.mirrorTexture;
+      }
       refreshMirrorRenderList();
     } else {
-      waterMat.reflectionTexture = null;
+      if (waterMat instanceof PBRMaterial) {
+        waterMat.reflectionTexture = null;
+      }
       if (handles.mirrorTexture) {
         handles.mirrorTexture.dispose();
         handles.mirrorTexture = null;

@@ -111,6 +111,8 @@ export type StudioSectionKey = keyof EnvironmentStudioConfig;
 
 export interface EnvironmentDiagnostics {
   fps: number;
+  avgFrameTimeMs: number;
+  worstFrameTimeMs: number;
   drawCalls: number;
   activeMeshes: number;
   totalMeshes: number;
@@ -126,6 +128,10 @@ export interface EnvironmentDiagnostics {
   texturesCount: number;
   geometriesCount: number;
   jsHeapMB: number | null;
+  isSoftwareRenderer: boolean;
+  rendererName: string;
+  isEmbeddedPreview: boolean;
+  simulationTimestep: number;
 }
 
 export interface FullStudioPresetPayload {

@@ -86,6 +86,7 @@ import {
   detectSoftwareWebGL2,
   disposeWebGL2PostPipelines,
   inspectWebGL2Capabilities,
+  isEmbeddedPreview,
   WebGL2UnavailableError,
   type WebGL2Capabilities,
   type WebGL2PipelineHandles,
@@ -158,6 +159,13 @@ export class BattlefieldController {
   private disposed = false;
   private rafId: number | null = null;
   private softwareTimerId: ReturnType<typeof setTimeout> | null = null;
+
+  private currentFps = 60;
+  private avgFrameTimeMs = 16.6;
+  private worstFrameTimeMs = 16.6;
+  private timeAccumulator = 0;
+  private readonly FIXED_DT = 1 / 60;
+  private envSyncAccum = 0;
 
   private level: LevelConfig = getLevelById('verdant-valley');
   private heights: Float32Array = new Float32Array(0);
@@ -444,14 +452,35 @@ export class BattlefieldController {
     }
 
     let lastTime = performance.now();
+    console.log('[Tankworms Init] Starting render loop. Embedded Preview:', isEmbeddedPreview(), 'Software Renderer:', this.isSoftwareGl);
+
     this.engine.runRenderLoop(() => {
       if (this.disposed || !this.scene) return;
       const now = performance.now();
       const rawDt = (now - lastTime) / 1000;
       lastTime = now;
-      const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+      const clampedDt = Math.min(Math.max(rawDt, 0.001), 0.1);
 
-      this.update(dt);
+      const frameMs = rawDt * 1000;
+      this.avgFrameTimeMs = this.avgFrameTimeMs * 0.9 + frameMs * 0.1;
+      if (frameMs > this.worstFrameTimeMs) {
+        this.worstFrameTimeMs = frameMs;
+      } else {
+        this.worstFrameTimeMs *= 0.99;
+      }
+
+      this.timeAccumulator += clampedDt;
+      let steps = 0;
+      const maxSteps = 4;
+      while (this.timeAccumulator >= this.FIXED_DT && steps < maxSteps) {
+        this.update(this.FIXED_DT);
+        this.timeAccumulator -= this.FIXED_DT;
+        steps++;
+      }
+      if (steps === maxSteps) {
+        this.timeAccumulator = 0;
+      }
+
       this.scene.render();
     });
 
@@ -604,6 +633,7 @@ export class BattlefieldController {
         hemiLight: this.hemiLight,
         terrainMat: this.terrainMat,
         defaultPipeline: this.pipelineHandles.defaultPipeline,
+        defaultPipelineHdr: Boolean(this.pipelineHandles.appliedHdr),
         baseSunIntensity: this.level.sunIntensity * 1.12,
         baseHemiIntensity: 0.82,
         sampleHeight: sampleH,
@@ -669,7 +699,9 @@ export class BattlefieldController {
       !this.isSoftwareGl
     ) {
       this.pipelineHandles.mirrorTexture.mirrorPlane = new Plane(0, -1, 0, this.level.waterLevel);
-      activeWaterMat.reflectionTexture = this.pipelineHandles.mirrorTexture;
+      if (activeWaterMat instanceof PBRMaterial) {
+        activeWaterMat.reflectionTexture = this.pipelineHandles.mirrorTexture;
+      }
       this.worldController?.setWaterReflectionTexture(this.pipelineHandles.mirrorTexture);
     }
     this.refreshMirrorRenderList();
@@ -858,6 +890,8 @@ export class BattlefieldController {
 
     return {
       fps,
+      avgFrameTimeMs: Number(this.avgFrameTimeMs.toFixed(2)),
+      worstFrameTimeMs: Number(this.worstFrameTimeMs.toFixed(2)),
       drawCalls,
       activeMeshes,
       totalMeshes,
@@ -867,6 +901,10 @@ export class BattlefieldController {
       texturesCount,
       geometriesCount,
       jsHeapMB,
+      isSoftwareRenderer: this.isSoftwareGl,
+      rendererName: this.webgl2Caps.rendererName,
+      isEmbeddedPreview: isEmbeddedPreview(),
+      simulationTimestep: Number((this.FIXED_DT * 1000).toFixed(1)),
     };
   }
 
@@ -1111,7 +1149,10 @@ export class BattlefieldController {
       config.planarWaterReflection ? this.pipelineHandles.mirrorTexture : null
     );
     this.graphics = { ...config.resolvedSettings };
-    this.worldController?.setPostPipeline(this.pipelineHandles.defaultPipeline);
+    this.worldController?.setPostPipeline(
+      this.pipelineHandles.defaultPipeline,
+      Boolean(this.pipelineHandles.appliedHdr)
+    );
     this.worldController?.setGraphicsBloomEnabled(this.graphics.bloom);
     this.syncShadowGeneratorSettings();
 
@@ -1309,8 +1350,27 @@ export class BattlefieldController {
       if (this.bannerTimer <= 0) this.lastEventBanner = null;
     }
 
-    if (this.phase !== 'paused' && this.phase !== 'gameover') {
-      this.worldController?.update(dt);
+    if (this.phase === 'title') {
+      this.envSyncAccum += dt;
+      if (this.envSyncAccum >= 0.5) {
+        this.envSyncAccum = 0;
+        this.worldController?.update(0.5);
+        this.syncGameplayWeatherFromWorld();
+      }
+      this.updateTitleCamera(dt);
+      this.babylonUI?.update(dt);
+      return;
+    }
+
+    if (this.phase === 'paused' || this.phase === 'gameover') {
+      this.babylonUI?.update(dt);
+      return;
+    }
+
+    this.envSyncAccum += dt;
+    if (this.envSyncAccum >= 0.25) {
+      this.envSyncAccum = 0;
+      this.worldController?.update(0.25);
       this.syncGameplayWeatherFromWorld();
       this.syncVfxEnvironmentContext();
     }
@@ -1342,15 +1402,6 @@ export class BattlefieldController {
     // Update Havok debris physics, VFX subsystems & Babylon GUI world callouts
     this.updateEffects(dt);
     this.babylonUI?.update(dt);
-
-    if (this.phase === 'paused' || this.phase === 'gameover') {
-      return;
-    }
-
-    if (this.phase === 'title') {
-      this.updateTitleCamera(dt);
-      return;
-    }
 
     // Active Playing Loop
     const active = this.getActiveTank();

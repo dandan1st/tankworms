@@ -1,20 +1,33 @@
 import {
+  BaseTexture,
   Color3,
   DynamicTexture,
   Matrix,
   Mesh,
   MeshBuilder,
-  PBRMaterial,
-  Quaternion,
   Scene,
+  ShaderMaterial,
   StandardMaterial,
-  Texture,
+  Quaternion,
   Vector3,
-  VertexBuffer,
 } from '@babylonjs/core';
-import { createProceduralNormalMap } from '../textures';
+import { inferWaterBodyKind } from '../../core/environment/water/WaterPresets';
+import { WaterSystem as CoreWaterSystem } from '../../core/environment/water/WaterSystem';
+import type {
+  WaterEnvironmentState,
+  WaterPresetId,
+  WaterSampleResult,
+} from '../../core/environment/water/WaterTypes';
+import { computeSkyPalette } from '../atmosphere/SkyManager';
+import type { SunProfile, TimeOfDayPreset } from '../atmosphere/SunSystem';
 import type { LevelConfig } from '../types';
+import { computeAtmosphericFogParams, type AtmosphericFogParams } from '../weather/FogSystem';
 import type { WindSample } from '../weather/WindSystem';
+import type {
+  AtmosphereStudioConfig,
+  CloudsFogStudioConfig,
+  LightingStudioConfig,
+} from '../world/StudioConfig';
 import type { WorldConfig, WorldQualityTier } from '../world/WorldConfig';
 import type { BiomeKind, RgbTuple, WorldWeatherState } from '../world/WorldState';
 import type { SurfaceSimulationState, WeatherReactionSettings } from './SurfaceStateManager';
@@ -87,18 +100,15 @@ export function computeWaterVisualParams(
           ? [0.05, 0.24, 0.38]
           : [0.06, 0.26, 0.36];
 
-  // Darken and slate-shift water in stormy/overcast weather; brighten slightly in sun
   const stormSlate: RgbTuple = [0.08, 0.16, 0.23];
   baseShallow = lerp3(baseShallow, stormSlate, stormDark * 0.48);
   baseDeep = lerp3(baseDeep, [0.04, 0.1, 0.17], stormDark * 0.56);
 
-  // Subtle silt/sand turbidity during sandstorms or heavy mud runoff
   const silt = clamp01(surface.sandDeposition * 0.45 + surface.mudLevel * 0.3);
   if (silt > 0.05 && biome !== 'snow') {
     baseShallow = lerp3(baseShallow, [0.34, 0.34, 0.26], silt * 0.38);
   }
 
-  // Tint intensity control from editor
   const tintScale = Math.max(0.2, Math.min(1.5, settings.waterTintStrength));
   const shallowColor: RgbTuple = [
     clamp01(baseShallow[0] * tintScale),
@@ -111,7 +121,6 @@ export function computeWaterVisualParams(
     clamp01(baseDeep[2] * tintScale),
   ];
 
-  // Auto roughness responds to wind chop + rain pocking + freeze damping
   const autoRoughness = clamp01(
     0.11 + windNorm * 0.26 + rain * 0.22 + freeze * 0.18
   );
@@ -175,10 +184,7 @@ function createRippleRingTexture(scene: Scene): DynamicTexture {
 }
 
 export class WaterSystem {
-  private scene: Scene;
-  private waterMesh: Mesh;
-  private waterMat: PBRMaterial;
-  private primaryBumpTex: DynamicTexture;
+  private coreWater: CoreWaterSystem;
   private rippleMesh: Mesh;
   private rippleMat: StandardMaterial;
   private rippleTex: DynamicTexture;
@@ -189,12 +195,7 @@ export class WaterSystem {
   private level: LevelConfig;
   private qualityTier: WorldQualityTier;
   private isSoftwareRenderer: boolean;
-  private baseVertexX: Float32Array;
-  private baseVertexZ: Float32Array;
-  private vertexDepths: Float32Array;
 
-  private waveTime = 0;
-  private waveUpdateAccum = 0;
   private rippleSpawnAccum = 0;
   private latestParams: WaterVisualParams | null = null;
   private onImpactSpawned = 0;
@@ -204,6 +205,30 @@ export class WaterSystem {
   private readonly posScratch = new Vector3();
   private readonly rotScratch = new Quaternion();
   private readonly matScratch = new Matrix();
+  private readonly windDirScratch = { x: -0.96, z: -0.26 };
+  private readonly envStateScratch: WaterEnvironmentState = {
+    windSpeed: 6,
+    windDirection: { x: -0.96, z: -0.26 },
+    rainIntensity: 0,
+    cloudCover: 0.35,
+    sunIntensity: 1,
+    sunColor: [1, 0.94, 0.84],
+    skyZenithColor: [0.24, 0.5, 0.77],
+    skyHorizonColor: [0.78, 0.87, 0.94],
+    fogDensity: 0.0022,
+    fogColor: [0.68, 0.78, 0.86],
+    exposure: 1,
+    timeOfDay: 'daytime',
+    biome: 'grass',
+    iceFreezeProgress: 0,
+    turbidity: 0,
+    waveIntensityScale: 1,
+    tintStrength: 1,
+    reflectionScale: 1,
+    roughnessOverride: null,
+    opacityOverride: null,
+    toneMapOutput: true,
+  };
 
   constructor(params: {
     scene: Scene;
@@ -212,68 +237,28 @@ export class WaterSystem {
     sampleHeight: (x: number, z: number) => number;
   }) {
     const { scene, level, config, sampleHeight } = params;
-    this.scene = scene;
     this.level = level;
     this.qualityTier = config.qualityTier;
     this.isSoftwareRenderer = config.isSoftwareRenderer;
 
-    const subdivisions = this.isSoftwareRenderer
-      ? 22
-      : this.qualityTier === 'ultra'
-        ? 42
-        : this.qualityTier === 'low'
-          ? 26
-          : 34;
-    const wMesh = MeshBuilder.CreateGround(
-      'water-plane',
-      {
-        width: level.width + 80,
-        height: level.depth + 80,
-        subdivisions,
-        updatable: true,
+    const kind = inferWaterBodyKind(level.biome, level.id);
+    this.coreWater = new CoreWaterSystem({
+      scene,
+      geometry: {
+        kind,
+        waterLevel: level.waterLevel,
+        width: level.width,
+        depth: level.depth,
+        quality: config.qualityTier,
+        isSoftwareRenderer: config.isSoftwareRenderer,
+        oceanRadius: kind === 'coastal' ? 560 : undefined,
+        sampleHeight,
       },
-      scene
-    );
-    wMesh.position.y = level.waterLevel;
-    wMesh.isPickable = false;
+      initialPreset:
+        level.defaultWeather === 'rain' ? 'storm' : kind === 'coastal' ? 'open-sea' : 'calm',
+    });
 
-    const pos = wMesh.getVerticesData(VertexBuffer.PositionKind)!;
-    const vertCount = pos.length / 3;
-    this.baseVertexX = new Float32Array(vertCount);
-    this.baseVertexZ = new Float32Array(vertCount);
-    this.vertexDepths = new Float32Array(vertCount);
-    const colors = new Float32Array(vertCount * 4);
-    for (let i = 0; i < vertCount; i++) {
-      this.baseVertexX[i] = pos[i * 3];
-      this.baseVertexZ[i] = pos[i * 3 + 2];
-      colors[i * 4] = 1;
-      colors[i * 4 + 1] = 1;
-      colors[i * 4 + 2] = 1;
-      colors[i * 4 + 3] = 1;
-    }
-    wMesh.setVerticesData(VertexBuffer.ColorKind, colors, true);
-
-    const wMat = new PBRMaterial('water-pbr', scene);
-    wMat.metallic = 0.24;
-    wMat.roughness = 0.14;
-    wMat.alpha = 0.86;
-    if (!this.isSoftwareRenderer) {
-      wMat.clearCoat.isEnabled = true;
-      wMat.clearCoat.intensity = 0.95;
-      wMat.clearCoat.roughness = 0.06;
-    }
-
-    this.primaryBumpTex = createProceduralNormalMap(scene, 77);
-    this.primaryBumpTex.level = 0.55;
-    this.primaryBumpTex.uScale = 18;
-    this.primaryBumpTex.vScale = 12;
-    wMat.bumpTexture = this.primaryBumpTex;
-
-    wMesh.material = wMat;
-    this.waterMesh = wMesh;
-    this.waterMat = wMat;
-
-    // Pooled ThinInstance rain & impact ripple rings
+    // Pooled ThinInstance rain & impact ripple rings riding the water surface
     const maxRipples = this.qualityTier === 'low' ? 16 : 44;
     this.rippleTex = createRippleRingTexture(scene);
     this.rippleMat = new StandardMaterial('water-ripple-mat', scene);
@@ -302,25 +287,44 @@ export class WaterSystem {
       });
     }
     this.syncRippleBuffers(true);
-    this.refreshDepthMap(sampleHeight);
   }
 
   public getWaterMesh(): Mesh {
-    return this.waterMesh;
+    return this.coreWater.getMesh();
   }
 
-  public getWaterMaterial(): PBRMaterial {
-    return this.waterMat;
+  public getWaterMaterial(): ShaderMaterial {
+    return this.coreWater.getMaterial().shaderMaterial;
+  }
+
+  public getCoreWaterSystem(): CoreWaterSystem {
+    return this.coreWater;
   }
 
   public getLatestParams(): WaterVisualParams | null {
     return this.latestParams;
   }
 
+  public setPreset(preset: WaterPresetId | string): void {
+    this.coreWater.setPreset(preset);
+  }
+
+  public setWind(speed: number, direction: { x: number; z: number } | number): void {
+    this.coreWater.setWind(speed, direction);
+  }
+
+  public setReflectionTexture(tex: BaseTexture | null, strength = 0.38): void {
+    this.coreWater.setReflectionTexture(tex, strength);
+  }
+
+  public sampleWave(x: number, z: number): WaterSampleResult {
+    return this.coreWater.sampleWave(x, z);
+  }
+
   public applyQualityConfig(config: WorldConfig): void {
     this.qualityTier = config.qualityTier;
     this.isSoftwareRenderer = config.isSoftwareRenderer;
-    this.waterMat.clearCoat.isEnabled = !this.isSoftwareRenderer;
+    this.coreWater.applyQuality(config.qualityTier, config.isSoftwareRenderer);
   }
 
   public setWaterLevelOffset(
@@ -330,10 +334,7 @@ export class WaterSystem {
     const clamped = Math.max(-3.5, Math.min(3.5, offset));
     if (Math.abs(clamped - this.waterLevelOffset) < 0.005) return;
     this.waterLevelOffset = clamped;
-    this.waterMesh.position.y = this.level.waterLevel + clamped;
-    if (sampleHeight) {
-      this.refreshDepthMap(sampleHeight);
-    }
+    this.coreWater.setWaterLevel(this.getEffectiveWaterLevel(), sampleHeight);
   }
 
   public getEffectiveWaterLevel(): number {
@@ -341,24 +342,7 @@ export class WaterSystem {
   }
 
   public refreshDepthMap(sampleHeight: (x: number, z: number) => number): void {
-    const colors = this.waterMesh.getVerticesData(VertexBuffer.ColorKind);
-    if (!colors) return;
-    const effLevel = this.getEffectiveWaterLevel();
-
-    for (let i = 0; i < this.baseVertexX.length; i++) {
-      const groundH = sampleHeight(this.baseVertexX[i], this.baseVertexZ[i]);
-      const depth = Math.max(0, effLevel - groundH);
-      this.vertexDepths[i] = depth;
-      // Depth gradient: 0 = shoreline foam/shallow, 1 = deep channel
-      const depthFactor = Math.min(1, depth / 2.6);
-      const foam = depth > 0 && depth < 0.28 ? (1 - depth / 0.28) * 0.35 : 0;
-      colors[i * 4] = Math.min(1, 0.72 + (1 - depthFactor) * 0.25 + foam);
-      colors[i * 4 + 1] = Math.min(1, 0.78 + (1 - depthFactor) * 0.2 + foam);
-      colors[i * 4 + 2] = Math.min(1, 0.84 + (1 - depthFactor) * 0.14 + foam);
-      colors[i * 4 + 3] = depth <= 0.01 ? 0.55 : Math.min(1, 0.72 + depthFactor * 0.28);
-    }
-
-    this.waterMesh.updateVerticesData(VertexBuffer.ColorKind, colors);
+    this.coreWater.refreshDepthMap(sampleHeight);
   }
 
   public triggerSplashRipple(x: number, z: number, radius = 6.5): void {
@@ -388,6 +372,14 @@ export class WaterSystem {
     waterLevelOffset?: number;
     waveIntensityScale?: number;
     rainSplashScale?: number;
+    sunProfile?: SunProfile | null;
+    timeOfDay?: TimeOfDayPreset;
+    skyPalette?: { top: RgbTuple; horizon: RgbTuple; ground: RgbTuple };
+    fogParams?: AtmosphericFogParams;
+    cloudsFog?: Partial<CloudsFogStudioConfig>;
+    atmosphere?: Partial<AtmosphereStudioConfig>;
+    lighting?: Partial<LightingStudioConfig>;
+    toneMapOutput?: boolean;
   }): WaterVisualParams {
     const {
       weather,
@@ -399,7 +391,16 @@ export class WaterSystem {
       waterLevelOffset = 0,
       waveIntensityScale = 1.0,
       rainSplashScale = 1.0,
+      sunProfile = null,
+      timeOfDay = 'daytime',
+      skyPalette,
+      fogParams,
+      cloudsFog,
+      atmosphere,
+      lighting,
+      toneMapOutput = true,
     } = params;
+
     this.setWaterLevelOffset(waterLevelOffset, sampleHeight);
     const vis = computeWaterVisualParams(
       this.level.biome,
@@ -410,49 +411,62 @@ export class WaterSystem {
     );
     this.latestParams = vis;
 
-    this.waveTime += dt * vis.waveSpeed;
+    const palette = skyPalette ?? computeSkyPalette(weather, timeOfDay);
+    const resolvedFog =
+      fogParams ?? computeAtmosphericFogParams(weather, sunProfile, timeOfDay, cloudsFog);
 
-    // Update PBR water appearance
-    const midColor = lerp3(vis.shallowColor, vis.deepColor, 0.52);
-    this.waterMat.albedoColor.set(midColor[0], midColor[1], midColor[2]);
-    this.waterMat.emissiveColor.set(
-      vis.emissiveColor[0],
-      vis.emissiveColor[1],
-      vis.emissiveColor[2]
+    const effectiveCloudCover =
+      cloudsFog?.cloudCoverageOverride !== undefined && cloudsFog.cloudCoverageOverride !== null
+        ? clamp01(cloudsFog.cloudCoverageOverride)
+        : clamp01(weather.cloudCoverage);
+
+    const rainIntensity =
+      weather.precipitationType === 'rain' || weather.precipitationType === 'hail'
+        ? clamp01(weather.precipitationIntensity)
+        : 0;
+
+    const windSpeed = Math.max(0, Math.hypot(wind.x, wind.z) || weather.windSpeed);
+    this.windDirScratch.x = wind.dirX;
+    this.windDirScratch.z = wind.dirZ;
+
+    const env = this.envStateScratch;
+    env.windSpeed = windSpeed;
+    env.windDirection = this.windDirScratch;
+    env.rainIntensity = rainIntensity;
+    env.cloudCover = effectiveCloudCover;
+    env.sunDirection = sunProfile ? sunProfile.skyDirection : undefined;
+    env.sunIntensity = Math.max(
+      0.15,
+      Math.min(
+        1.6,
+        (sunProfile ? sunProfile.directIntensityScale : 1.0) *
+          weather.sunlightIntensity *
+          (atmosphere?.sunIntensityScale ?? 1.0)
+      )
     );
-    this.waterMat.roughness = vis.roughness;
-    this.waterMat.alpha = vis.alpha;
+    env.sunColor = sunProfile ? sunProfile.sunColor : weather.sunColor;
+    env.skyZenithColor = palette.top;
+    env.skyHorizonColor = palette.horizon;
+    env.fogDensity = resolvedFog.fogDensity;
+    env.fogColor = resolvedFog.fogColor;
+    env.haze = Math.max(
+      0.25,
+      Math.min(3.5, (resolvedFog.fogDensity / 0.0022) * (atmosphere?.atmosphericScattering ?? 1.0))
+    );
+    env.exposure = lighting?.exposureBias ?? 1.0;
+    env.timeOfDay = timeOfDay;
+    env.biome = this.level.biome;
+    env.iceFreezeProgress = surface.iceFreezeProgress;
+    env.turbidity = clamp01(surface.sandDeposition * 0.45 + surface.mudLevel * 0.3);
+    env.waveIntensityScale = waveIntensityScale;
+    env.tintStrength = settings.waterTintStrength;
+    env.reflectionScale = settings.waterReflectionScale;
+    env.roughnessOverride = settings.waterRoughnessOverride;
+    env.opacityOverride = settings.waterTransparencyOverride;
+    env.toneMapOutput = toneMapOutput;
 
-    if (this.waterMat.reflectionTexture && 'level' in this.waterMat.reflectionTexture) {
-      (this.waterMat.reflectionTexture as { level: number }).level = vis.reflectionLevel;
-    }
-
-    // Layered directional bump scroll
-    this.primaryBumpTex.level = vis.bumpLevel;
-    this.primaryBumpTex.uOffset += dt * (0.014 + wind.x * 0.0028);
-    this.primaryBumpTex.vOffset += dt * (0.01 + wind.z * 0.0024);
-
-    // Subtle physical vertex swell on hardware WebGL2
-    if (!this.isSoftwareRenderer && vis.waveAmplitude > 0.005) {
-      this.waveUpdateAccum += dt;
-      if (this.waveUpdateAccum >= 0.05) {
-        this.waveUpdateAccum = 0;
-        const pos = this.waterMesh.getVerticesData(VertexBuffer.PositionKind);
-        if (pos) {
-          const t = this.waveTime;
-          const amp = vis.waveAmplitude;
-          for (let i = 0; i < this.baseVertexX.length; i++) {
-            const depthAtten = Math.min(1, this.vertexDepths[i] / 1.1);
-            const wx = this.baseVertexX[i];
-            const wz = this.baseVertexZ[i];
-            const w1 = Math.sin(wx * 0.18 + t * 1.9 + wz * 0.07);
-            const w2 = Math.cos(wz * 0.24 - t * 1.45 + wx * 0.05);
-            pos[i * 3 + 1] = (w1 * 0.65 + w2 * 0.35) * amp * depthAtten;
-          }
-          this.waterMesh.updateVerticesData(VertexBuffer.PositionKind, pos);
-        }
-      }
-    }
+    this.coreWater.updateWeather(env);
+    this.coreWater.update(dt);
 
     // Rain-driven impact ripples over submerged water areas
     const effLevel = this.getEffectiveWaterLevel();
@@ -512,14 +526,14 @@ export class WaterSystem {
   }
 
   private syncRippleBuffers(initial: boolean): void {
-    const y = this.getEffectiveWaterLevel() + 0.04;
+    const baseLevel = this.getEffectiveWaterLevel();
     Quaternion.RotationYawPitchRollToRef(0, Math.PI / 2, 0, this.rotScratch);
 
     for (let i = 0; i < this.ripples.length; i++) {
       const r = this.ripples[i];
       if (!r.active) {
         this.scaleScratch.set(0, 0, 0);
-        this.posScratch.set(0, y - 5, 0);
+        this.posScratch.set(0, baseLevel - 5, 0);
         Matrix.ComposeToRef(this.scaleScratch, this.rotScratch, this.posScratch, this.matScratch);
         this.matScratch.copyToArray(this.rippleMatrices, i * 16);
         this.rippleColors[i * 4] = 1;
@@ -531,8 +545,9 @@ export class WaterSystem {
 
       const u = clamp01(r.age / r.maxAge);
       const rad = r.startRadius + (r.maxRadius - r.startRadius) * u;
+      const surfaceY = Math.max(baseLevel, this.coreWater.sampleWave(r.x, r.z).y) + 0.05;
       this.scaleScratch.set(rad, rad, 1);
-      this.posScratch.set(r.x, y, r.z);
+      this.posScratch.set(r.x, surfaceY, r.z);
       Matrix.ComposeToRef(this.scaleScratch, this.rotScratch, this.posScratch, this.matScratch);
       this.matScratch.copyToArray(this.rippleMatrices, i * 16);
 
@@ -556,8 +571,6 @@ export class WaterSystem {
     this.rippleMesh.dispose();
     this.rippleMat.dispose();
     this.rippleTex.dispose();
-    this.waterMesh.dispose();
-    this.waterMat.dispose();
-    this.primaryBumpTex.dispose();
+    this.coreWater.dispose();
   }
 }

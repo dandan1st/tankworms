@@ -6,9 +6,10 @@ import {
   Mesh,
   PBRMaterial,
   Scene,
+  ShaderMaterial,
   UniversalCamera,
 } from '@babylonjs/core';
-import { SkyManager } from '../atmosphere/SkyManager';
+import { computeSkyPalette, SkyManager } from '../atmosphere/SkyManager';
 import type { TimeOfDayPreset } from '../atmosphere/SunSystem';
 import { soundEngine } from '../audio';
 import { environmentAudio } from '../audio/EnvironmentAudio';
@@ -26,7 +27,7 @@ import { NatureManager } from '../nature/NatureManager';
 import type { NatureMaterials } from '../nature/NatureMaterials';
 import type { ProceduralTextureFactory } from '../graphics/procedural/ProceduralTextureFactory';
 import type { CoverObject, LevelConfig, WeatherState } from '../types';
-import { FogSystem } from '../weather/FogSystem';
+import { computeAtmosphericFogParams, FogSystem } from '../weather/FogSystem';
 import { WeatherManager, type WeatherTransitionOptions } from '../weather/WeatherManager';
 import { WeatherParticles } from '../weather/WeatherParticles';
 import {
@@ -63,6 +64,7 @@ export interface WorldSceneBindings {
   hemiLight: HemisphericLight | null;
   terrainMat: PBRMaterial | null;
   defaultPipeline?: DefaultRenderingPipeline | null;
+  defaultPipelineHdr?: boolean;
   baseSunIntensity: number;
   baseHemiIntensity: number;
   sampleHeight?: (x: number, z: number) => number;
@@ -94,6 +96,8 @@ export class WorldController {
   private qualityManager: EnvironmentQualityManager;
   private lodManager: EnvironmentLODManager;
   private graphicsBloomEnabled = true;
+  private lastWaterReflectionTex: BaseTexture | null = null;
+  private audioStarted = false;
   private disposed = false;
 
   constructor(
@@ -201,7 +205,7 @@ export class WorldController {
     return this.envInteraction?.getWaterMesh() ?? null;
   }
 
-  public getWaterMaterial(): PBRMaterial | null {
+  public getWaterMaterial(): PBRMaterial | ShaderMaterial | null {
     return this.envInteraction?.getWaterMaterial() ?? null;
   }
 
@@ -214,6 +218,7 @@ export class WorldController {
   }
 
   public setWaterReflectionTexture(tex: BaseTexture | null): void {
+    this.lastWaterReflectionTex = tex;
     this.envInteraction?.setReflectionTexture(tex);
   }
 
@@ -239,9 +244,10 @@ export class WorldController {
     this.applyContinuousSubsystems(this.weatherManager.getCurrentWeather(), 0.001, true);
   }
 
-  public setPostPipeline(pipeline: DefaultRenderingPipeline | null): void {
+  public setPostPipeline(pipeline: DefaultRenderingPipeline | null, hdr = false): void {
     if (this.sceneBindings) {
       this.sceneBindings.defaultPipeline = pipeline;
+      this.sceneBindings.defaultPipelineHdr = hdr;
     }
     this.skyManager?.setPipeline(pipeline);
   }
@@ -606,6 +612,9 @@ export class WorldController {
           sampleHeight: sampleH,
           sampleNormalY: sampleNY,
         });
+        if (this.lastWaterReflectionTex) {
+          this.envInteraction.setReflectionTexture(this.lastWaterReflectionTex);
+        }
       } else if (!this.envInteraction && level) {
         this.envInteraction = new WeatherEnvironmentInteraction({
           scene: this.sceneBindings.scene,
@@ -615,6 +624,9 @@ export class WorldController {
           sampleHeight: sampleH,
           sampleNormalY: sampleNY,
         });
+        if (this.lastWaterReflectionTex) {
+          this.envInteraction.setReflectionTexture(this.lastWaterReflectionTex);
+        }
       }
     }
 
@@ -703,34 +715,7 @@ export class WorldController {
     const focusZ = camPos ? camPos.z + 38 : 0;
     const sampleH = bindings.sampleHeight ?? (() => 0);
 
-    // 1. Unified Weather-Environment Interaction (Water, Ice, Ground, Puddles, Vegetation, Seasonal)
-    if (this.envInteraction) {
-      this.envInteraction.update({
-        baseWeather,
-        wind,
-        terrainMat: bindings.terrainMat,
-        natureManager: this.natureManager,
-        sampleHeight: sampleH,
-        focusX,
-        focusZ,
-        dt,
-        waterTerrainStudio: this.studioConfig.waterTerrain,
-        weatherParticlesStudio: this.studioConfig.weatherParticles,
-        natureStudio: this.studioConfig.nature,
-        onTerrainColorsNeedRefresh: () => bindings.onSurfaceStateChanged?.(effectiveWeather),
-      });
-    } else if (this.natureManager) {
-      this.natureManager.update(wind, focusX, focusZ, dt);
-    }
-
-    // Update environmental ambience audio & LOD culling
-    environmentAudio.start();
-    environmentAudio.update(effectiveWeather, soundEngine.muted, this.studioConfig.audio);
-    if (bindings.camera) {
-      this.lodManager.update(bindings.camera.position);
-    }
-
-    // 2. Weather Particles + Storm Lightning / Delayed Thunder
+    // 1. Weather Particles + Storm Lightning / Delayed Thunder
     let lightningFlash = 0;
     if (this.weatherParticles) {
       lightningFlash = this.weatherParticles.update({
@@ -765,7 +750,7 @@ export class WorldController {
       });
     }
 
-    // 3. Sky, Sun, Clouds & Atmospheric Lighting
+    // 2. Sky, Sun, Clouds & Atmospheric Lighting
     const sunProfile =
       this.skyManager?.update(effectiveWeather, wind.x, wind.z, dt, lightningFlash, {
         atmosphere: this.studioConfig.atmosphere,
@@ -774,7 +759,7 @@ export class WorldController {
         baseBloomEnabled: this.graphicsBloomEnabled,
       }) ?? null;
 
-    // 4. Atmospheric Distance Fog & Ground Mist
+    // 3. Atmospheric Distance Fog & Ground Mist
     const timeOfDay = this.skyManager?.getTimeOfDay() ?? 'daytime';
     this.fogSystem?.update(
       effectiveWeather,
@@ -784,6 +769,69 @@ export class WorldController {
       dt,
       this.studioConfig.cloudsAndFog
     );
+
+    const cfFogOverride = this.studioConfig.cloudsAndFog.fogColorOverride;
+    const skyWeather: WorldWeatherState = this.studioConfig.cloudsAndFog
+      ? {
+          ...effectiveWeather,
+          cloudCoverage:
+            this.studioConfig.cloudsAndFog.cloudCoverageOverride !== null
+              ? this.studioConfig.cloudsAndFog.cloudCoverageOverride
+              : effectiveWeather.cloudCoverage,
+          cloudDensity:
+            this.studioConfig.cloudsAndFog.cloudDensityOverride !== null
+              ? this.studioConfig.cloudsAndFog.cloudDensityOverride
+              : effectiveWeather.cloudDensity,
+          fogColor: cfFogOverride
+            ? [cfFogOverride[0], cfFogOverride[1], cfFogOverride[2]]
+            : effectiveWeather.fogColor,
+        }
+      : effectiveWeather;
+    const skyPalette = computeSkyPalette(skyWeather, timeOfDay);
+    const fogParams = computeAtmosphericFogParams(
+      effectiveWeather,
+      sunProfile,
+      timeOfDay,
+      this.studioConfig.cloudsAndFog
+    );
+
+    // 4. Unified Weather-Environment Interaction (Water, Ice, Ground, Puddles, Vegetation, Seasonal)
+    if (this.envInteraction) {
+      this.envInteraction.update({
+        baseWeather,
+        wind,
+        terrainMat: bindings.terrainMat,
+        natureManager: this.natureManager,
+        sampleHeight: sampleH,
+        focusX,
+        focusZ,
+        dt,
+        waterTerrainStudio: this.studioConfig.waterTerrain,
+        weatherParticlesStudio: this.studioConfig.weatherParticles,
+        natureStudio: this.studioConfig.nature,
+        cloudsFogStudio: this.studioConfig.cloudsAndFog,
+        atmosphereStudio: this.studioConfig.atmosphere,
+        lightingStudio: this.studioConfig.lighting,
+        sunProfile,
+        timeOfDay,
+        skyPalette,
+        fogParams,
+        toneMapOutput: !Boolean(bindings.defaultPipeline && bindings.defaultPipelineHdr),
+        onTerrainColorsNeedRefresh: () => bindings.onSurfaceStateChanged?.(effectiveWeather),
+      });
+    } else if (this.natureManager) {
+      this.natureManager.update(wind, focusX, focusZ, dt);
+    }
+
+    // 5. Environmental ambience audio & LOD culling
+    if (!this.audioStarted) {
+      this.audioStarted = true;
+      environmentAudio.start();
+    }
+    environmentAudio.update(effectiveWeather, soundEngine.muted, this.studioConfig.audio);
+    if (bindings.camera) {
+      this.lodManager.update(bindings.camera.position);
+    }
   }
 
   public dispose(): void {

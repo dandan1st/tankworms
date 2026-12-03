@@ -1,8 +1,13 @@
-import { BaseTexture, Mesh, PBRMaterial, Scene } from '@babylonjs/core';
+import { BaseTexture, Mesh, PBRMaterial, Scene, ShaderMaterial } from '@babylonjs/core';
+import type { SunProfile, TimeOfDayPreset } from '../atmosphere/SunSystem';
 import type { NatureManager } from '../nature/NatureManager';
 import type { LevelConfig } from '../types';
+import type { AtmosphericFogParams } from '../weather/FogSystem';
 import type { WindSample } from '../weather/WindSystem';
 import type {
+  AtmosphereStudioConfig,
+  CloudsFogStudioConfig,
+  LightingStudioConfig,
   NatureStudioConfig,
   WaterTerrainStudioConfig,
   WeatherParticlesStudioConfig,
@@ -143,7 +148,7 @@ export class WeatherEnvironmentInteraction {
     return this.waterSystem.getWaterMesh();
   }
 
-  public getWaterMaterial(): PBRMaterial {
+  public getWaterMaterial(): PBRMaterial | ShaderMaterial {
     return this.waterSystem.getWaterMaterial();
   }
 
@@ -156,6 +161,7 @@ export class WeatherEnvironmentInteraction {
   }
 
   public setReflectionTexture(tex: BaseTexture | null): void {
+    this.waterSystem.setReflectionTexture(tex);
     this.groundEffects.setReflectionTexture(tex);
   }
 
@@ -298,6 +304,14 @@ export class WeatherEnvironmentInteraction {
     waterTerrainStudio?: WaterTerrainStudioConfig;
     weatherParticlesStudio?: WeatherParticlesStudioConfig;
     natureStudio?: NatureStudioConfig;
+    cloudsFogStudio?: Partial<CloudsFogStudioConfig>;
+    atmosphereStudio?: Partial<AtmosphereStudioConfig>;
+    lightingStudio?: Partial<LightingStudioConfig>;
+    sunProfile?: SunProfile | null;
+    timeOfDay?: TimeOfDayPreset;
+    skyPalette?: { top: RgbTuple; horizon: RgbTuple; ground: RgbTuple };
+    fogParams?: AtmosphericFogParams;
+    toneMapOutput?: boolean;
     onTerrainColorsNeedRefresh?: () => void;
   }): { effectiveWeather: WorldWeatherState; surface: SurfaceSimulationState } {
     const {
@@ -312,6 +326,14 @@ export class WeatherEnvironmentInteraction {
       waterTerrainStudio,
       weatherParticlesStudio,
       natureStudio,
+      cloudsFogStudio,
+      atmosphereStudio,
+      lightingStudio,
+      sunProfile,
+      timeOfDay,
+      skyPalette,
+      fogParams,
+      toneMapOutput,
       onTerrainColorsNeedRefresh,
     } = params;
 
@@ -337,6 +359,14 @@ export class WeatherEnvironmentInteraction {
       waterLevelOffset: waterTerrainStudio?.waterLevelOffset ?? 0,
       waveIntensityScale: waterTerrainStudio?.waterWaveIntensity ?? 1.0,
       rainSplashScale: weatherParticlesStudio?.rainSplashScale ?? 1.0,
+      sunProfile,
+      timeOfDay,
+      skyPalette,
+      fogParams,
+      cloudsFog: cloudsFogStudio,
+      atmosphere: atmosphereStudio,
+      lighting: lightingStudio,
+      toneMapOutput,
     });
 
     this.iceSystem.update(effectiveWeather, surface, {
