@@ -43,5 +43,15 @@ export default defineConfig(() => {
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
     },
+    build: {
+      target: 'es2022',
+      minify: true,
+      cssMinify: true,
+      sourcemap: false,
+      cssCodeSplit: true,
+      reportCompressedSize: true,
+      assetsInlineLimit: 4096,
+      chunkSizeWarningLimit: 1000,
+    },
   };
 });

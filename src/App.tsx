@@ -3,7 +3,7 @@ import { BattleHud } from './components/BattleHud';
 import { HangarModal } from './components/HangarModal';
 import { GameOverModal, PauseModal } from './components/StatusModals';
 import { TitleOverlay } from './components/TitleOverlay';
-import { BattlefieldController } from './game/babylonScene';
+import type { BattlefieldController } from './game/babylonScene';
 import { LEVELS } from './game/levels';
 import { qualityProfileToGraphicsSettings } from './game/performance/EnvironmentQuality';
 import {
@@ -37,8 +37,9 @@ export default function App() {
 
   const [hud, setHud] = useState<HudSnapshot | null>(null);
 
-  // Mount Babylon.js engine and scene exactly once
+  // Mount Babylon.js engine and scene after first paint
   useEffect(() => {
+    let cancelled = false;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -51,15 +52,36 @@ export default function App() {
     const initialPhase = autostart ? 'playing' : 'title';
     document.body.dataset.state = initialPhase;
 
-    const ctrl = new BattlefieldController(canvas, livery, upgrades, (snapshot) => {
-      setHud(snapshot);
-    });
-    controllerRef.current = ctrl;
-    void ctrl.init(initialPhase, validLevel);
+    const initBabylon = async () => {
+      try {
+        const mod = await import('./game/babylonScene');
+        if (cancelled || !canvasRef.current) return;
+        const ctrl = new mod.BattlefieldController(canvasRef.current, livery, upgrades, (snapshot) => {
+          if (!cancelled) setHud(snapshot);
+        });
+        controllerRef.current = ctrl;
+        await ctrl.init(initialPhase, validLevel);
+      } catch (err) {
+        console.error('[App] Failed to load Babylon controller:', err);
+      }
+    };
+
+    if (autostart) {
+      void initBabylon();
+    } else {
+      requestAnimationFrame(() => {
+        setTimeout(() => {
+          if (!cancelled) void initBabylon();
+        }, 40);
+      });
+    }
 
     return () => {
-      ctrl.dispose();
-      controllerRef.current = null;
+      cancelled = true;
+      if (controllerRef.current) {
+        controllerRef.current.dispose();
+        controllerRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

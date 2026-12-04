@@ -423,7 +423,6 @@ export class BattlefieldController {
         (id) => this.tankRigs.get(id)?.root
       );
     });
-    this.havokManager.startAsyncInit();
 
     this.setupLighting();
     this.setupSharedTextures();
@@ -605,10 +604,13 @@ export class BattlefieldController {
     this.strikeJet = buildStrikeJet(this.scene);
   }
 
-  public loadLevel(levelId: string, nextPhase: GamePhase) {
+  public async loadLevel(levelId: string, nextPhase: GamePhase) {
     if (!this.scene) return;
     this.level = getLevelById(levelId);
     this.phase = nextPhase;
+    if (nextPhase === 'playing') {
+      this.havokManager?.startAsyncInit();
+    }
     this.turnNumber = 1;
     this.cratersCarved = 0;
     this.directHits = 0;
@@ -646,15 +648,16 @@ export class BattlefieldController {
     this.terrainNormals = null;
     this.terrainColors = null;
 
-    // Generate heightmap & terrain mesh
+    // 1. Generate heightmap & terrain mesh
     this.heights = generateLevelHeightmap(this.level);
     this.scorchMask = new Float32Array(this.heights.length);
     this.buildTerrainMesh();
+    await new Promise((r) => requestAnimationFrame(r));
 
     const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
     const sampleNY = (x: number, z: number) => sampleTerrainNormal(sampleH, x, z).y;
 
-    // Weather & WorldController subsystem coordination (Atmosphere + Weather + Water/Ice + Nature)
+    // 2. Weather & WorldController subsystem coordination
     this.weather = createWeatherForLevel(this.level, 1);
     if (this.worldController && this.scene) {
       this.worldController.attachScene({
@@ -676,7 +679,7 @@ export class BattlefieldController {
     }
     this.recomputeTerrainColorsAndNormals();
 
-    // Squads
+    // 3. Squads & Tanks
     this.tanks = createTankSquads(
       this.playerLivery,
       this.playerUpgrades,
@@ -691,8 +694,9 @@ export class BattlefieldController {
       this.tankRigs.set(t.id, rig);
       this.syncTankRig(t, rig);
     }
+    await new Promise((r) => requestAnimationFrame(r));
 
-    // Cover & Procedural Nature (trees, shrubs, grass, stones)
+    // 4. Cover & Procedural Nature
     this.covers = generateLevelCover(this.level, sampleH);
     this.worldController?.buildNature({
       level: this.level,
@@ -714,8 +718,9 @@ export class BattlefieldController {
       );
       this.coverRigs.set(c.id, crig);
     }
+    await new Promise((r) => requestAnimationFrame(r));
 
-    // Build partitioned coarse Havok terrain colliders + static cover and tank shields
+    // 5. Physics colliders & water reflections
     this.havokManager?.rebuildTerrainCollidersFromGrid(this.level, sampleH);
     this.havokManager?.syncStaticCoverColliders(
       this.covers,
