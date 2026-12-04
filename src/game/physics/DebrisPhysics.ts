@@ -384,6 +384,7 @@ export class DebrisPhysics {
       p.physicsHandle.body.setAngularVelocity(Vector3.Zero());
       p.physicsHandle.body.setMotionType(PhysicsMotionType.STATIC);
       p.physicsHandle.body.disableSync = true;
+      p.physicsHandle.body.disablePreStep = true;
     }
   }
 

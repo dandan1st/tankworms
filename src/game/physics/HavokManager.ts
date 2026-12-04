@@ -108,7 +108,7 @@ export class HavokManager {
     const profile = this.lod.setQuality(tier, isSoftwareRenderer);
     const engine = this.scene.getPhysicsEngine();
     if (engine) {
-      engine.setSubTimeStep(profile.maxSubStepPerFrame > 1 ? 1 / 120 : 1 / 60);
+      engine.setSubTimeStep(0);
     }
     return profile;
   }
@@ -149,7 +149,7 @@ export class HavokManager {
         const engine = this.scene.getPhysicsEngine();
         if (engine) {
           const profile = this.lod.getProfile();
-          engine.setSubTimeStep(profile.maxSubStepPerFrame > 1 ? 1 / 120 : 1 / 60);
+          engine.setSubTimeStep(0);
         }
         this.state = 'ready';
         console.log('[HavokManager] Havok Physics V2 initialized cleanly (WebGL2 compatible).');

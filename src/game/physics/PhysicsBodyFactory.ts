@@ -180,7 +180,7 @@ export class PhysicsBodyFactory {
 
     const body = new PhysicsBody(node, PhysicsMotionType.STATIC, false, this.scene);
     body.shape = shape;
-    body.disablePreStep = false;
+    body.disablePreStep = true;
     body.disableSync = true;
     body.setMassProperties({ mass: 0 });
 
@@ -281,7 +281,7 @@ export class PhysicsBodyFactory {
 
     const body = new PhysicsBody(mesh, PhysicsMotionType.DYNAMIC, startsAsleep, this.scene);
     body.shape = shape;
-    body.disablePreStep = false;
+    body.disablePreStep = true;
     body.disableSync = false;
     body.setMassProperties({ mass: preset.mass });
     body.setLinearDamping(preset.linearDamping);
