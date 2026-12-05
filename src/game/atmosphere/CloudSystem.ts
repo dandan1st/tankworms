@@ -333,11 +333,18 @@ export class CloudSystem {
     this.applyQualityTier(qualityTier, cloudDriftScale);
   }
 
+  private volumetricActive = false;
+
+  public setVolumetricActive(active: boolean): void {
+    this.volumetricActive = active;
+    this.applyQualityTier(this.qualityTier, this.cloudDriftScale);
+  }
+
   public applyQualityTier(qualityTier: WorldQualityTier, cloudDriftScale: number): void {
     this.qualityTier = qualityTier;
     this.cloudDriftScale = cloudDriftScale;
     for (let i = 0; i < this.layers.length; i++) {
-      if (qualityTier === 'low') {
+      if (this.volumetricActive || qualityTier === 'low') {
         this.layers[i].mesh.setEnabled(false);
       } else if (qualityTier === 'medium') {
         this.layers[i].mesh.setEnabled(i <= 1);

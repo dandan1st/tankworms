@@ -6,11 +6,13 @@ import {
   type LevelConfig,
   type SmokeZone,
   type TankLivery,
+  type TankSpawnPoint,
   type TankState,
   type TankUpgrades,
   type WeatherState,
   type WeatherType,
 } from './types';
+import { resolveSquadSpawns } from './units/TankSpawning';
 
 export function computeMaxHp(upgrades: TankUpgrades): number {
   return 100 + upgrades.armorLevel * 20;
@@ -35,7 +37,10 @@ export function createTankSquads(
   playerUpgrades: TankUpgrades,
   sampleHeight: (x: number, z: number) => number,
   twoPlayerLocal = false,
-  spawnXs: readonly [number, number, number, number] = [-68, -46, 46, 68]
+  spawnSpec?:
+    | readonly [number, number, number, number]
+    | readonly TankSpawnPoint[],
+  level?: Pick<LevelConfig, 'width' | 'depth' | 'waterLevel' | 'spawnPoints' | 'spawnXs'>
 ): TankState[] {
   const enemyLivery =
     LIVERY_PRESETS.find((l) => l.id !== playerLivery.id && l.id === 'crimson') ??
@@ -52,90 +57,44 @@ export function createTankSquads(
   const eMaxHp = computeMaxHp(enemyUpgrades);
   const eMaxFuel = computeMaxFuel(enemyUpgrades);
 
-  const specs: Array<{
-    id: string;
-    name: string;
-    team: 'player' | 'enemy';
-    isAI: boolean;
-    x: number;
-    z: number;
-    headingRad: number;
-    livery: TankLivery;
-    upgrades: TankUpgrades;
-    maxHp: number;
-    maxFuel: number;
-  }> = [
-    {
-      id: 'p1',
-      name: 'Vanguard-01',
-      team: 'player',
-      isAI: false,
-      x: spawnXs[0],
-      z: 0,
-      headingRad: 0,
-      livery: playerLivery,
-      upgrades: { ...playerUpgrades },
-      maxHp: pMaxHp,
-      maxFuel: pMaxFuel,
-    },
-    {
-      id: 'e1',
-      name: 'Ironclad-A',
-      team: 'enemy',
-      isAI: !twoPlayerLocal,
-      x: spawnXs[2],
-      z: 0,
-      headingRad: Math.PI,
-      livery: enemyLivery,
-      upgrades: enemyUpgrades,
-      maxHp: eMaxHp,
-      maxFuel: eMaxFuel,
-    },
-    {
-      id: 'p2',
-      name: 'Vanguard-02',
-      team: 'player',
-      isAI: false,
-      x: spawnXs[1],
-      z: 0,
-      headingRad: 0,
-      livery: {
-        ...playerLivery,
-        name: `${playerLivery.name} II`,
-      },
-      upgrades: { ...playerUpgrades },
-      maxHp: pMaxHp,
-      maxFuel: pMaxFuel,
-    },
-    {
-      id: 'e2',
-      name: 'Ironclad-B',
-      team: 'enemy',
-      isAI: !twoPlayerLocal,
-      x: spawnXs[3],
-      z: 0,
-      headingRad: Math.PI,
-      livery: enemyLivery,
-      upgrades: enemyUpgrades,
-      maxHp: eMaxHp,
-      maxFuel: eMaxFuel,
-    },
-  ];
+  const spawns = resolveSquadSpawns(sampleHeight, spawnSpec, level);
 
-  return specs.map((s) => ({
-    ...s,
-    y: sampleHeight(s.x, s.z),
-    turretYawRad: 0,
-    barrelPitchRad: 0.55,
-    power: 72,
-    hp: s.maxHp,
-    fuel: s.maxFuel,
-    alive: true,
-    ammoStock: createInitialAmmoStock(),
-    selectedAmmo: 'he',
-    kills: 0,
-    damageDealt: 0,
-  }));
+  return spawns.map((sp, idx) => {
+    const isPlayer = sp.team === 'player';
+    const livery = isPlayer
+      ? idx === 2
+        ? { ...playerLivery, name: `${playerLivery.name} II` }
+        : playerLivery
+      : enemyLivery;
+    const upgrades = isPlayer ? { ...playerUpgrades } : { ...enemyUpgrades };
+    const maxHp = isPlayer ? pMaxHp : eMaxHp;
+    const maxFuel = isPlayer ? pMaxFuel : eMaxFuel;
+
+    return {
+      id: sp.id,
+      name: sp.name,
+      team: sp.team,
+      isAI: isPlayer ? false : !twoPlayerLocal,
+      x: sp.x,
+      y: sp.y,
+      z: sp.z,
+      headingRad: sp.headingRad,
+      turretYawRad: 0,
+      barrelPitchRad: 0.58,
+      power: 74,
+      hp: maxHp,
+      maxHp,
+      fuel: maxFuel,
+      maxFuel,
+      alive: true,
+      livery,
+      upgrades,
+      ammoStock: createInitialAmmoStock(),
+      selectedAmmo: 'he',
+      kills: 0,
+      damageDealt: 0,
+    };
+  });
 }
 
 export function createWeatherForLevel(
@@ -268,23 +227,25 @@ export function computeAIFiringSolution(
   while (relYaw > Math.PI) relYaw -= Math.PI * 2;
   while (relYaw < -Math.PI) relYaw += Math.PI * 2;
 
+  const horizDist = Math.hypot(dx, dz);
+
   // Choose ammo tactically
   let ammoType: AmmoType = 'he';
-  if (shooter.ammoStock.airstrike > 0 && Math.abs(dx) > 45 && randomFn() < 0.35) {
+  if (shooter.ammoStock.airstrike > 0 && horizDist > 55 && randomFn() < 0.35) {
     ammoType = 'airstrike';
-  } else if (shooter.ammoStock.ap > 0 && Math.abs(dx) < 85 && randomFn() < 0.45) {
+  } else if (shooter.ammoStock.ap > 0 && horizDist < 95 && Math.abs(target.y - shooter.y) < 10 && randomFn() < 0.45) {
     ammoType = 'ap';
-  } else if (shooter.ammoStock.cluster > 0 && randomFn() < 0.3) {
+  } else if (shooter.ammoStock.cluster > 0 && randomFn() < 0.32) {
     ammoType = 'cluster';
   }
 
-  // Grid search pitch & power to find best ballistic impact near target
+  // Grid search pitch & power across flat & high-angle mortar lobs to clear cliffs/canyons
   let bestErr = Infinity;
-  let bestPitch = 0.68;
-  let bestPower = 75;
+  let bestPitch = 0.72;
+  let bestPower = 78;
 
-  const pitches = [0.42, 0.58, 0.74, 0.9, 1.06];
-  const powers = [45, 55, 65, 75, 85, 95];
+  const pitches = [0.34, 0.48, 0.62, 0.76, 0.9, 1.04, 1.18];
+  const powers = [38, 50, 62, 74, 86, 98];
 
   for (const pitch of pitches) {
     for (const power of powers) {
@@ -305,11 +266,15 @@ export function computeAIFiringSolution(
         isSubmunition: false,
       };
 
-      for (let step = 0; step < 95; step++) {
+      for (let step = 0; step < 135; step++) {
         sim = stepProjectile(sim, weather, 0.08);
         const terrainY = sampleHeight(sim.position.x, sim.position.z);
         if (sim.position.y <= terrainY) {
-          const err = Math.hypot(sim.position.x - target.x, sim.position.z - target.z);
+          const err = Math.hypot(
+            sim.position.x - target.x,
+            (sim.position.y - target.y) * 0.65,
+            sim.position.z - target.z
+          );
           if (err < bestErr) {
             bestErr = err;
             bestPitch = pitch;

@@ -7,7 +7,7 @@ import {
 } from './types';
 
 export const GRAVITY = 19.6; // Snappy arcade-realistic artillery gravity (m/s^2)
-export const BASE_MUZZLE_SPEED = 48.0; // Base speed at 100% power
+export const BASE_MUZZLE_SPEED = 56.0; // Base speed at 100% power for wide multi-level 3D arenas
 
 export interface Vec3 {
   x: number;
@@ -125,16 +125,29 @@ export function sampleBallisticArc(
 }
 
 export function spawnClusterSubmunitions(parent: ProjectileState): ProjectileState[] {
-  const spreadOffsets = [-7.5, -3.8, 0, 3.8, 7.5];
-  return spreadOffsets.map((dvx, idx) => ({
+  const horiz = Math.hypot(parent.velocity.x, parent.velocity.z) || 1;
+  const fwdX = parent.velocity.x / horiz;
+  const fwdZ = parent.velocity.z / horiz;
+  const rightX = -fwdZ;
+  const rightZ = fwdX;
+
+  const offsets: Array<[number, number]> = [
+    [0, 0],
+    [-6.2, -3.4],
+    [6.2, -3.4],
+    [-3.6, 5.8],
+    [3.6, 5.8],
+  ];
+
+  return offsets.map(([dFwd, dSide], idx) => ({
     id: `${parent.id}-sub-${idx}`,
     ownerId: parent.ownerId,
     ammoType: 'cluster',
     position: { ...parent.position },
     velocity: {
-      x: parent.velocity.x + dvx,
-      y: Math.min(parent.velocity.y, -2.5) - Math.abs(dvx) * 0.25,
-      z: parent.velocity.z + (idx - 2) * 1.1,
+      x: parent.velocity.x + fwdX * dFwd + rightX * dSide,
+      y: Math.min(parent.velocity.y, -2.5) - Math.hypot(dFwd, dSide) * 0.2,
+      z: parent.velocity.z + fwdZ * dFwd + rightZ * dSide,
     },
     age: 0,
     splitDone: true,
@@ -215,7 +228,7 @@ export function carveCraterInHeightmap(
         const norm = dist / radius;
         // Parabolic bowl + subtle raised crater rim near norm ~ 0.88..1.15
         const carve = Math.cos(norm * Math.PI * 0.5) * depth;
-        heights[idx] = Math.max(-16, heights[idx] - carve);
+        heights[idx] = Math.max(-22, heights[idx] - carve);
         if (scorchMask) {
           scorchMask[idx] = Math.min(1, scorchMask[idx] + (1 - norm * 0.7) * 0.92);
         }

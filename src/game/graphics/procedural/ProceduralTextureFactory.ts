@@ -9,10 +9,22 @@ import { CloudProceduralTexture } from '@babylonjs/procedural-textures/cloud/clo
 import { GrassProceduralTexture } from '@babylonjs/procedural-textures/grass/grassProceduralTexture';
 import { NormalMapProceduralTexture } from '@babylonjs/procedural-textures/normalMap/normalMapProceduralTexture';
 import { PerlinNoiseProceduralTexture } from '@babylonjs/procedural-textures/perlinNoise/perlinNoiseProceduralTexture';
-import { RoadProceduralTexture } from '@babylonjs/procedural-textures/road/roadProceduralTexture';
-import { WoodProceduralTexture } from '@babylonjs/procedural-textures/wood/woodProceduralTexture';
 import type { WorldQualityTier } from '../../types';
 import type { BiomeKind } from '../../world/WorldState';
+import {
+  createArmorSteelPBRMaps,
+  createBarkPBRMaps,
+  createBurlapPBRMaps,
+  createConcretePBRMaps,
+  createFoliageCardPBRMaps,
+  createFoliageVolumePBRMaps,
+  createGroundTurfPBRMaps,
+  createHeroGrassAtlasPBRMaps,
+  createStonePBRMaps,
+  createTankTrackPBRMaps,
+  createWoodCratePBRMaps,
+  type PBRMapBundle,
+} from './ProceduralPBRTextures';
 
 export function resolveProceduralTextureSize(
   qualityTier: WorldQualityTier,
@@ -20,6 +32,15 @@ export function resolveProceduralTextureSize(
 ): 256 | 512 {
   if (isSoftwareRenderer || qualityTier === 'low') return 256;
   return 512;
+}
+
+export function resolveHeroTextureSize(
+  qualityTier: WorldQualityTier,
+  isSoftwareRenderer: boolean
+): 512 | 1024 | 2048 {
+  if (isSoftwareRenderer || qualityTier === 'low') return 512;
+  if (qualityTier === 'ultra') return 2048;
+  return 1024;
 }
 
 function configureCachedTexture<T extends Texture>(
@@ -43,7 +64,10 @@ function configureCachedTexture<T extends Texture>(
 export class ProceduralTextureFactory {
   private scene: Scene;
   private cache = new Map<string, Texture>();
+  private bundleCache = new Map<string, PBRMapBundle>();
   private size: 256 | 512;
+  private pbrMapSize: 128 | 256;
+  private heroPbrMapSize: 512 | 1024 | 2048;
   private anisotropy: number;
 
   constructor(
@@ -54,6 +78,8 @@ export class ProceduralTextureFactory {
   ) {
     this.scene = scene;
     this.size = resolveProceduralTextureSize(qualityTier, isSoftwareRenderer);
+    this.pbrMapSize = this.size === 512 ? 256 : 128;
+    this.heroPbrMapSize = resolveHeroTextureSize(qualityTier, isSoftwareRenderer);
     this.anisotropy = anisotropy;
   }
 
@@ -63,6 +89,14 @@ export class ProceduralTextureFactory {
     const tex = create();
     this.cache.set(key, tex);
     return tex;
+  }
+
+  private getOrCreateBundle(key: string, create: () => PBRMapBundle): PBRMapBundle {
+    const existing = this.bundleCache.get(key);
+    if (existing) return existing;
+    const bundle = create();
+    this.bundleCache.set(key, bundle);
+    return bundle;
   }
 
   public getTerrainTextures(
@@ -112,7 +146,6 @@ export class ProceduralTextureFactory {
         return configureCachedTexture(c, uScale, vScale, this.anisotropy);
       }
 
-      // Snow / glacial terrain
       const c = new CloudProceduralTexture(
         'proc-terrain-snow',
         this.size,
@@ -142,98 +175,127 @@ export class ProceduralTextureFactory {
     return { albedoTex, bumpTex };
   }
 
+  public getBarkPBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-bark', () => {
+      const b = createBarkPBRMaps(this.scene, this.pbrMapSize, this.anisotropy);
+      b.albedoTex.uScale = 2.0;
+      b.albedoTex.vScale = 3.0;
+      b.normalTex.uScale = 2.0;
+      b.normalTex.vScale = 3.0;
+      b.ormTex.uScale = 2.0;
+      b.ormTex.vScale = 3.0;
+      return b;
+    });
+  }
+
+  public getFoliageVolumePBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-foliage-vol', () => {
+      const b = createFoliageVolumePBRMaps(this.scene, this.pbrMapSize, this.anisotropy);
+      b.albedoTex.uScale = 2.5;
+      b.albedoTex.vScale = 2.5;
+      b.normalTex.uScale = 2.5;
+      b.normalTex.vScale = 2.5;
+      b.ormTex.uScale = 2.5;
+      b.ormTex.vScale = 2.5;
+      return b;
+    });
+  }
+
+  public getFoliageCardPBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-foliage-card', () =>
+      createFoliageCardPBRMaps(this.scene, this.pbrMapSize, this.anisotropy)
+    );
+  }
+
+  public getStonePBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-stone', () =>
+      createStonePBRMaps(this.scene, this.pbrMapSize, this.anisotropy)
+    );
+  }
+
+  public getConcretePBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-concrete', () => {
+      const b = createConcretePBRMaps(this.scene, this.pbrMapSize, this.anisotropy);
+      b.albedoTex.uScale = 1.8;
+      b.albedoTex.vScale = 1.8;
+      b.normalTex.uScale = 1.8;
+      b.normalTex.vScale = 1.8;
+      b.ormTex.uScale = 1.8;
+      b.ormTex.vScale = 1.8;
+      return b;
+    });
+  }
+
+  public getBurlapPBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-burlap', () => {
+      const b = createBurlapPBRMaps(this.scene, this.pbrMapSize, this.anisotropy);
+      b.albedoTex.uScale = 2.4;
+      b.albedoTex.vScale = 2.4;
+      b.normalTex.uScale = 2.4;
+      b.normalTex.vScale = 2.4;
+      b.ormTex.uScale = 2.4;
+      b.ormTex.vScale = 2.4;
+      return b;
+    });
+  }
+
+  public getWoodCratePBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-wood-crate', () =>
+      createWoodCratePBRMaps(this.scene, this.pbrMapSize, this.anisotropy)
+    );
+  }
+
+  public getArmorSteelPBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-armor-steel', () => {
+      const b = createArmorSteelPBRMaps(this.scene, this.pbrMapSize, this.anisotropy);
+      b.albedoTex.uScale = 2.0;
+      b.albedoTex.vScale = 2.0;
+      b.normalTex.uScale = 2.0;
+      b.normalTex.vScale = 2.0;
+      b.ormTex.uScale = 2.0;
+      b.ormTex.vScale = 2.0;
+      return b;
+    });
+  }
+
+  public getTankTrackPBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-tank-track', () => {
+      const b = createTankTrackPBRMaps(this.scene, this.pbrMapSize, this.anisotropy);
+      b.albedoTex.uScale = 4.0;
+      b.albedoTex.vScale = 1.0;
+      b.normalTex.uScale = 4.0;
+      b.normalTex.vScale = 1.0;
+      b.ormTex.uScale = 4.0;
+      b.ormTex.vScale = 1.0;
+      return b;
+    });
+  }
+
+  public getHeroGrassPBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-hero-grass-atlas', () =>
+      createHeroGrassAtlasPBRMaps(this.scene, this.heroPbrMapSize, this.anisotropy)
+    );
+  }
+
+  public getGroundTurfPBRMaps(): PBRMapBundle {
+    return this.getOrCreateBundle('pbr-ground-turf', () =>
+      createGroundTurfPBRMaps(this.scene, this.heroPbrMapSize, this.anisotropy)
+    );
+  }
+
   public getBarkTextures(): { albedoTex: Texture; bumpTex: Texture } {
-    const albedoTex = this.getOrCreate('nature-bark-albedo', () => {
-      const w = new WoodProceduralTexture(
-        'proc-bark-albedo',
-        Math.min(256, this.size),
-        this.scene,
-        undefined,
-        true
-      );
-      w.woodColor = new Color3(0.68, 0.62, 0.56);
-      w.ampScale = 85;
-      return configureCachedTexture(w, 2.2, 3.0, this.anisotropy);
-    });
-
-    const bumpTex = this.getOrCreate('nature-bark-bump', () => {
-      const n = new NormalMapProceduralTexture(
-        'proc-bark-bump',
-        Math.min(256, this.size),
-        this.scene,
-        undefined,
-        true
-      );
-      n.baseTexture = albedoTex;
-      return configureCachedTexture(n, 2.2, 3.0, this.anisotropy);
-    });
-
-    return { albedoTex, bumpTex };
+    const b = this.getBarkPBRMaps();
+    return { albedoTex: b.albedoTex, bumpTex: b.normalTex };
   }
 
   public getFoliageTextures(): { albedoTex: Texture; bumpTex: Texture } {
-    const albedoTex = this.getOrCreate('nature-foliage-albedo', () => {
-      const g = new GrassProceduralTexture(
-        'proc-foliage-albedo',
-        Math.min(256, this.size),
-        this.scene,
-        undefined,
-        true
-      );
-      // Monochrome neutral base multiplied by PBRMaterial.albedoColor seasonal tints
-      g.grassColors = [
-        new Color3(0.76, 0.78, 0.74),
-        new Color3(0.92, 0.94, 0.89),
-        new Color3(0.64, 0.66, 0.62),
-      ];
-      g.groundColor = new Color3(0.45, 0.47, 0.43);
-      return configureCachedTexture(g, 2.5, 2.5, this.anisotropy);
-    });
-
-    const bumpTex = this.getOrCreate('nature-foliage-bump', () => {
-      const n = new NormalMapProceduralTexture(
-        'proc-foliage-bump',
-        Math.min(256, this.size),
-        this.scene,
-        undefined,
-        true
-      );
-      n.baseTexture = albedoTex;
-      return configureCachedTexture(n, 2.5, 2.5, this.anisotropy);
-    });
-
-    return { albedoTex, bumpTex };
+    const b = this.getFoliageVolumePBRMaps();
+    return { albedoTex: b.albedoTex, bumpTex: b.normalTex };
   }
 
   public getStoneTextures(): { albedoTex: Texture; bumpTex: Texture } {
-    const albedoTex = this.getOrCreate('nature-stone-albedo', () => {
-      const c = new CloudProceduralTexture(
-        'proc-stone-albedo',
-        Math.min(256, this.size),
-        this.scene,
-        undefined,
-        true
-      );
-      c.skyColor = new Color4(0.84, 0.84, 0.83, 1.0);
-      c.cloudColor = new Color4(0.96, 0.95, 0.94, 1.0);
-      c.amplitude = 0.48;
-      c.numOctaves = 4;
-      return configureCachedTexture(c, 1.0, 1.0, this.anisotropy);
-    });
-
-    const bumpTex = this.getOrCreate('nature-stone-bump', () => {
-      const n = new NormalMapProceduralTexture(
-        'proc-stone-bump',
-        Math.min(256, this.size),
-        this.scene,
-        undefined,
-        true
-      );
-      n.baseTexture = albedoTex;
-      return configureCachedTexture(n, 1.0, 1.0, this.anisotropy);
-    });
-
-    return { albedoTex, bumpTex };
+    const b = this.getStonePBRMaps();
+    return { albedoTex: b.albedoTex, bumpTex: b.normalTex };
   }
 
   public getSnowDetailTextures(): { albedoTex: Texture; bumpTex: Texture } {
@@ -268,42 +330,11 @@ export class ProceduralTextureFactory {
   }
 
   public getConcreteTexture(): Texture {
-    return this.getOrCreate('cover-concrete-albedo', () => {
-      const r = new RoadProceduralTexture(
-        'proc-concrete-albedo',
-        this.size,
-        this.scene,
-        undefined,
-        true
-      );
-      r.roadColor = new Color3(0.64, 0.65, 0.63);
-      return configureCachedTexture(r, 2, 2, this.anisotropy);
-    });
+    return this.getConcretePBRMaps().albedoTex;
   }
 
   public getArmorTexture(): Texture {
-    return this.getOrCreate('tank-armor-bump', () => {
-      const base = this.getOrCreate('tank-armor-grain', () => {
-        const r = new RoadProceduralTexture(
-          'proc-armor-grain',
-          Math.min(256, this.size),
-          this.scene,
-          undefined,
-          true
-        );
-        r.roadColor = new Color3(0.42, 0.44, 0.48);
-        return configureCachedTexture(r, 2, 2, this.anisotropy);
-      });
-      const n = new NormalMapProceduralTexture(
-        'proc-armor-nrm',
-        Math.min(256, this.size),
-        this.scene,
-        undefined,
-        true
-      );
-      n.baseTexture = base;
-      return configureCachedTexture(n, 2, 2, this.anisotropy);
-    });
+    return this.getArmorSteelPBRMaps().normalTex;
   }
 
   public getWaterNormalTexture(): Texture {
@@ -333,18 +364,7 @@ export class ProceduralTextureFactory {
   }
 
   public getWoodCrateTexture(): Texture {
-    return this.getOrCreate('cover-crate-wood', () => {
-      const w = new WoodProceduralTexture(
-        'proc-crate-wood',
-        Math.min(256, this.size),
-        this.scene,
-        undefined,
-        true
-      );
-      w.woodColor = new Color3(0.46, 0.37, 0.25);
-      w.ampScale = 55;
-      return configureCachedTexture(w, 1.5, 1.5, this.anisotropy);
-    });
+    return this.getWoodCratePBRMaps().albedoTex;
   }
 
   public setAnisotropy(anisotropy: number): void {
@@ -352,10 +372,15 @@ export class ProceduralTextureFactory {
     for (const tex of this.cache.values()) {
       tex.anisotropicFilteringLevel = anisotropy;
     }
+    for (const bundle of this.bundleCache.values()) {
+      bundle.albedoTex.anisotropicFilteringLevel = anisotropy;
+      bundle.normalTex.anisotropicFilteringLevel = anisotropy;
+      bundle.ormTex.anisotropicFilteringLevel = anisotropy;
+    }
   }
 
   public getCachedTextureCount(): number {
-    return this.cache.size;
+    return this.cache.size + this.bundleCache.size * 3;
   }
 
   public dispose(): void {
@@ -363,5 +388,11 @@ export class ProceduralTextureFactory {
       tex.dispose();
     }
     this.cache.clear();
+    for (const bundle of this.bundleCache.values()) {
+      bundle.albedoTex.dispose();
+      bundle.normalTex.dispose();
+      bundle.ormTex.dispose();
+    }
+    this.bundleCache.clear();
   }
 }

@@ -67,8 +67,8 @@ export class HavokManager {
   private dirtySectorDelay = 0;
   private terrainGridLevel: LevelConfig | null = null;
   private terrainHeightSampler: ((x: number, z: number) => number) | null = null;
-  private static readonly SECTOR_COLS = 4;
-  private static readonly SECTOR_ROWS = 2;
+  private static readonly SECTOR_COLS = 6;
+  private static readonly SECTOR_ROWS = 4;
 
   private coverColliders = new Map<string, PhysicsBodyHandle>();
   private tankShields = new Map<string, PhysicsBodyHandle>();

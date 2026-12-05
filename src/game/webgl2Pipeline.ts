@@ -1,5 +1,6 @@
 import {
   DefaultRenderingPipeline,
+  DepthOfFieldEffectBlurLevel,
   DirectionalLight,
   Engine,
   GlowLayer,
@@ -454,6 +455,17 @@ export function applyWebGL2RenderingPipeline(params: {
       pipeline.imageProcessing.contrast = 1.1;
       pipeline.imageProcessing.vignetteEnabled = true;
       pipeline.imageProcessing.vignetteWeight = 1.0;
+
+      // Subtle optical Depth of Field (focusDistance updated dynamically in BattlefieldController)
+      if (config.hdrPostProcess) {
+        pipeline.depthOfFieldEnabled = true;
+        pipeline.depthOfFieldBlurLevel = DepthOfFieldEffectBlurLevel.Low;
+        if (pipeline.depthOfField) {
+          pipeline.depthOfField.focalLength = 52;
+          pipeline.depthOfField.fStop = 5.6;
+          pipeline.depthOfField.focusDistance = 42000;
+        }
+      }
       handles.defaultPipeline = pipeline;
       handles.appliedHdr = config.hdrPostProcess;
     } catch {
@@ -467,6 +479,7 @@ export function applyWebGL2RenderingPipeline(params: {
     p.samples = config.msaaSamples;
     p.fxaaEnabled = config.fxaa;
     p.bloomEnabled = config.bloom;
+    p.depthOfFieldEnabled = config.hdrPostProcess && !caps.isSoftwareRenderer;
     p.sharpenEnabled = config.sharpen;
     if (config.sharpen && p.sharpen) {
       p.sharpen.edgeAmount = 0.22;

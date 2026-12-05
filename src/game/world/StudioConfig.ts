@@ -1,3 +1,7 @@
+import {
+  CINEMATIC_SKY_PRESET_IDS,
+  type CinematicSkyPresetId,
+} from '../atmosphere/CinematicSkyModel';
 import type { TimeOfDayPreset } from '../atmosphere/SunSystem';
 import {
   createDefaultReactionSettings,
@@ -11,12 +15,25 @@ import type { WorldQualityTier } from './WorldConfig';
 import type { PrecipitationType, RgbTuple, WeatherPresetId } from './WorldState';
 
 export interface AtmosphereStudioConfig {
-  timeTransitionSeconds: number; // 0..6
-  sunElevationDegOverride: number | null; // 2..88 or null
+  timeTransitionSeconds: number; // 0..30
+  sunElevationDegOverride: number | null; // -15..89 or null
   sunAzimuthDegOverride: number | null; // -180..180 or null
   sunIntensityScale: number; // 0.2..2.2
   sunColorOverride: RgbTuple | null; // [0..1, 0..1, 0..1] or null
   atmosphericScattering: number; // 0.2..2.0
+  // Cinematic volumetric sky controls
+  skyPreset: CinematicSkyPresetId | null; // null = Auto (syncs with weather + time-of-day)
+  skyHourOverride: number | null; // 0..24 or null = Auto
+  skyHeadingDeg: number; // 0..360
+  skyLatitudeDeg: number; // 0..75
+  skySeasonDeg: number; // -23.5..23.5
+  moonPhase: number; // 0..1
+  sunSize: number; // 0.5..5.0
+  rayleighScale: number | null; // 0.3..3.0 or null = Auto
+  mieScale: number | null; // 0.1..8.0 or null = Auto
+  mieAnisotropyG: number; // 0.5..0.95
+  ozoneScale: number | null; // 0..3.0 or null = Auto
+  skyTimelapseSpeed: number; // 0..2.0 hours/sec
 }
 
 export interface LightingStudioConfig {
@@ -29,25 +46,42 @@ export interface LightingStudioConfig {
   shadowSoftness: number | null; // 0..2 or null
   shadowDistance: number | null; // 120..420 or null
   bloomEnabled: boolean | null; // null = follow graphics/quality
-  bloomWeight: number; // 0..1.2
+  bloomWeight: number; // 0..1.5
   bloomThreshold: number; // 0.2..1.5
-  exposureBias: number; // 0.65..1.5
-  contrast: number; // 0.75..1.45
-  saturation: number; // -80..80
+  exposureBias: number; // 0.2..4.0
+  contrast: number; // 0.75..1.5
+  saturation: number; // -100..100
   colorTempShift: number; // -50..50
-  vignetteWeight: number; // 0..2.5
+  vignetteWeight: number; // 0..4.0
+  filmGrainIntensity: number; // 0..1.0
 }
 
 export interface CloudsFogStudioConfig {
   cloudCoverageOverride: number | null; // 0..1 or null
   cloudDensityOverride: number | null; // 0..1 or null
   cloudHeightOffset: number; // -15..25
-  cloudSpeedScale: number; // 0..3
+  cloudSpeedScale: number; // 0..6
   cloudDirectionDegOverride: number | null; // 0..360 or null
   fogDensityOverride: number | null; // 0.0005..0.025 or null
   fogColorOverride: RgbTuple | null;
   mistDensityScale: number; // 0..2.5
   mistHeightOffset: number; // -2..8
+  // Volumetric & high-altitude sky clouds + storm/sea
+  cloudType: number | null; // 0..1 (stratus to storm) or null
+  cloudDensityScale: number | null; // 0.2..3.0 or null
+  cloudBaseKm: number | null; // 0.4..6.0 or null
+  cloudThicknessKm: number | null; // 0.4..6.0 or null
+  cloudScale: number | null; // 0.4..3.0 or null
+  cloudErosion: number | null; // 0..1.0 or null
+  cloudAmbientK: number | null; // 0..2.0 or null
+  cloudSilverLining: number | null; // 0..1.0 or null
+  cloudEvolution: number; // 0..3.0
+  cirrusCoverage: number | null; // 0..1.0 or null
+  altocumulusCoverage: number | null; // 0..1.0 or null
+  skyLightningOverride: number | null; // 0..1.0 or null
+  skyRainCurtainsOverride: number | null; // 0..1.0 or null
+  skySeaRipplesOverride: number | null; // 0..3.0 or null
+  skyRaymarchStepsOverride: 36 | 56 | 80 | 112 | null; // null = Auto by quality tier
 }
 
 export interface NatureStudioConfig {
@@ -231,6 +265,18 @@ export function createDefaultStudioConfig(): EnvironmentStudioConfig {
       sunIntensityScale: 1.0,
       sunColorOverride: null,
       atmosphericScattering: 1.0,
+      skyPreset: null,
+      skyHourOverride: null,
+      skyHeadingDeg: 200,
+      skyLatitudeDeg: 35,
+      skySeasonDeg: 0,
+      moonPhase: 0.5,
+      sunSize: 1.6,
+      rayleighScale: null,
+      mieScale: null,
+      mieAnisotropyG: 0.76,
+      ozoneScale: null,
+      skyTimelapseSpeed: 0,
     },
     lighting: {
       ambientIntensityScale: 1.0,
@@ -249,6 +295,7 @@ export function createDefaultStudioConfig(): EnvironmentStudioConfig {
       saturation: 0,
       colorTempShift: 0,
       vignetteWeight: 1.0,
+      filmGrainIntensity: 0.0,
     },
     cloudsAndFog: {
       cloudCoverageOverride: null,
@@ -260,6 +307,21 @@ export function createDefaultStudioConfig(): EnvironmentStudioConfig {
       fogColorOverride: null,
       mistDensityScale: 1.0,
       mistHeightOffset: 0,
+      cloudType: null,
+      cloudDensityScale: null,
+      cloudBaseKm: null,
+      cloudThicknessKm: null,
+      cloudScale: null,
+      cloudErosion: null,
+      cloudAmbientK: null,
+      cloudSilverLining: null,
+      cloudEvolution: 1.0,
+      cirrusCoverage: null,
+      altocumulusCoverage: null,
+      skyLightningOverride: null,
+      skyRainCurtainsOverride: null,
+      skySeaRipplesOverride: null,
+      skyRaymarchStepsOverride: null,
     },
     nature: {
       treeDensityScale: 1.0,
@@ -801,20 +863,43 @@ export function validateStudioPayloadObject(
   if (sObj.atmosphere !== undefined && !isPlainObject(sObj.atmosphere)) {
     errors.push('"studioConfig.atmosphere" must be an object.');
   }
+  let skyPresetVal: CinematicSkyPresetId | null = null;
+  if (atmObj.skyPreset !== undefined && atmObj.skyPreset !== null) {
+    if (
+      typeof atmObj.skyPreset === 'string' &&
+      (CINEMATIC_SKY_PRESET_IDS as readonly string[]).includes(atmObj.skyPreset)
+    ) {
+      skyPresetVal = atmObj.skyPreset as CinematicSkyPresetId;
+    } else {
+      errors.push('"skyPreset" must be null or a valid cinematic sky preset.');
+    }
+  }
   const atmosphere: AtmosphereStudioConfig = {
     timeTransitionSeconds: validateNumberField(
       atmObj,
       'timeTransitionSeconds',
       defStudio.atmosphere.timeTransitionSeconds,
       0,
-      10,
+      30,
       errors
     )!,
-    sunElevationDegOverride: validateNullableNumberField(atmObj, 'sunElevationDegOverride', null, 1, 89, errors),
+    sunElevationDegOverride: validateNullableNumberField(atmObj, 'sunElevationDegOverride', null, -15, 89, errors),
     sunAzimuthDegOverride: validateNullableNumberField(atmObj, 'sunAzimuthDegOverride', null, -180, 180, errors),
     sunIntensityScale: validateNumberField(atmObj, 'sunIntensityScale', defStudio.atmosphere.sunIntensityScale, 0.1, 3.0, errors)!,
     sunColorOverride: validateRgbNullable(atmObj, 'sunColorOverride', errors),
     atmosphericScattering: validateNumberField(atmObj, 'atmosphericScattering', defStudio.atmosphere.atmosphericScattering, 0.1, 2.5, errors)!,
+    skyPreset: skyPresetVal,
+    skyHourOverride: validateNullableNumberField(atmObj, 'skyHourOverride', null, 0, 24, errors),
+    skyHeadingDeg: validateNumberField(atmObj, 'skyHeadingDeg', defStudio.atmosphere.skyHeadingDeg, 0, 360, errors)!,
+    skyLatitudeDeg: validateNumberField(atmObj, 'skyLatitudeDeg', defStudio.atmosphere.skyLatitudeDeg, 0, 75, errors)!,
+    skySeasonDeg: validateNumberField(atmObj, 'skySeasonDeg', defStudio.atmosphere.skySeasonDeg, -23.5, 23.5, errors)!,
+    moonPhase: validateNumberField(atmObj, 'moonPhase', defStudio.atmosphere.moonPhase, 0, 1, errors)!,
+    sunSize: validateNumberField(atmObj, 'sunSize', defStudio.atmosphere.sunSize, 0.5, 5.0, errors)!,
+    rayleighScale: validateNullableNumberField(atmObj, 'rayleighScale', null, 0.3, 3.0, errors),
+    mieScale: validateNullableNumberField(atmObj, 'mieScale', null, 0.1, 8.0, errors),
+    mieAnisotropyG: validateNumberField(atmObj, 'mieAnisotropyG', defStudio.atmosphere.mieAnisotropyG, 0.5, 0.95, errors)!,
+    ozoneScale: validateNullableNumberField(atmObj, 'ozoneScale', null, 0, 3.0, errors),
+    skyTimelapseSpeed: validateNumberField(atmObj, 'skyTimelapseSpeed', defStudio.atmosphere.skyTimelapseSpeed, 0, 2.0, errors)!,
   };
 
   const litObj = isPlainObject(sObj.lighting) ? sObj.lighting : {};
@@ -844,29 +929,58 @@ export function validateStudioPayloadObject(
     shadowSoftness: validateNullableNumberField(litObj, 'shadowSoftness', null, 0, 2, errors),
     shadowDistance: validateNullableNumberField(litObj, 'shadowDistance', null, 80, 500, errors),
     bloomEnabled: validateNullableBoolField(litObj, 'bloomEnabled', null, errors),
-    bloomWeight: validateNumberField(litObj, 'bloomWeight', defStudio.lighting.bloomWeight, 0, 1.5, errors)!,
+    bloomWeight: validateNumberField(litObj, 'bloomWeight', defStudio.lighting.bloomWeight, 0, 2.0, errors)!,
     bloomThreshold: validateNumberField(litObj, 'bloomThreshold', defStudio.lighting.bloomThreshold, 0.1, 2.0, errors)!,
-    exposureBias: validateNumberField(litObj, 'exposureBias', defStudio.lighting.exposureBias, 0.4, 2.0, errors)!,
+    exposureBias: validateNumberField(litObj, 'exposureBias', defStudio.lighting.exposureBias, 0.2, 4.0, errors)!,
     contrast: validateNumberField(litObj, 'contrast', defStudio.lighting.contrast, 0.5, 1.8, errors)!,
     saturation: validateNumberField(litObj, 'saturation', defStudio.lighting.saturation, -100, 100, errors)!,
     colorTempShift: validateNumberField(litObj, 'colorTempShift', defStudio.lighting.colorTempShift, -80, 80, errors)!,
-    vignetteWeight: validateNumberField(litObj, 'vignetteWeight', defStudio.lighting.vignetteWeight, 0, 3.5, errors)!,
+    vignetteWeight: validateNumberField(litObj, 'vignetteWeight', defStudio.lighting.vignetteWeight, 0, 4.5, errors)!,
+    filmGrainIntensity: validateNumberField(litObj, 'filmGrainIntensity', defStudio.lighting.filmGrainIntensity, 0, 1.0, errors)!,
   };
 
   const cfObj = isPlainObject(sObj.cloudsAndFog) ? sObj.cloudsAndFog : {};
   if (sObj.cloudsAndFog !== undefined && !isPlainObject(sObj.cloudsAndFog)) {
     errors.push('"studioConfig.cloudsAndFog" must be an object.');
   }
+  let skyStepsVal: 36 | 56 | 80 | 112 | null = null;
+  if (cfObj.skyRaymarchStepsOverride !== undefined && cfObj.skyRaymarchStepsOverride !== null) {
+    if (
+      cfObj.skyRaymarchStepsOverride === 36 ||
+      cfObj.skyRaymarchStepsOverride === 56 ||
+      cfObj.skyRaymarchStepsOverride === 80 ||
+      cfObj.skyRaymarchStepsOverride === 112
+    ) {
+      skyStepsVal = cfObj.skyRaymarchStepsOverride;
+    } else {
+      errors.push('"skyRaymarchStepsOverride" must be null, 36, 56, 80, or 112.');
+    }
+  }
   const cloudsAndFog: CloudsFogStudioConfig = {
     cloudCoverageOverride: validateNullableNumberField(cfObj, 'cloudCoverageOverride', null, 0, 1, errors),
     cloudDensityOverride: validateNullableNumberField(cfObj, 'cloudDensityOverride', null, 0, 1, errors),
     cloudHeightOffset: validateNumberField(cfObj, 'cloudHeightOffset', defStudio.cloudsAndFog.cloudHeightOffset, -25, 35, errors)!,
-    cloudSpeedScale: validateNumberField(cfObj, 'cloudSpeedScale', defStudio.cloudsAndFog.cloudSpeedScale, 0, 4, errors)!,
+    cloudSpeedScale: validateNumberField(cfObj, 'cloudSpeedScale', defStudio.cloudsAndFog.cloudSpeedScale, 0, 8, errors)!,
     cloudDirectionDegOverride: validateNullableNumberField(cfObj, 'cloudDirectionDegOverride', null, 0, 360, errors),
     fogDensityOverride: validateNullableNumberField(cfObj, 'fogDensityOverride', null, 0.0002, 0.04, errors),
     fogColorOverride: validateRgbNullable(cfObj, 'fogColorOverride', errors),
     mistDensityScale: validateNumberField(cfObj, 'mistDensityScale', defStudio.cloudsAndFog.mistDensityScale, 0, 3.0, errors)!,
     mistHeightOffset: validateNumberField(cfObj, 'mistHeightOffset', defStudio.cloudsAndFog.mistHeightOffset, -4, 12, errors)!,
+    cloudType: validateNullableNumberField(cfObj, 'cloudType', null, 0, 1, errors),
+    cloudDensityScale: validateNullableNumberField(cfObj, 'cloudDensityScale', null, 0.2, 3.0, errors),
+    cloudBaseKm: validateNullableNumberField(cfObj, 'cloudBaseKm', null, 0.4, 6.0, errors),
+    cloudThicknessKm: validateNullableNumberField(cfObj, 'cloudThicknessKm', null, 0.4, 6.0, errors),
+    cloudScale: validateNullableNumberField(cfObj, 'cloudScale', null, 0.4, 3.0, errors),
+    cloudErosion: validateNullableNumberField(cfObj, 'cloudErosion', null, 0, 1.0, errors),
+    cloudAmbientK: validateNullableNumberField(cfObj, 'cloudAmbientK', null, 0, 2.0, errors),
+    cloudSilverLining: validateNullableNumberField(cfObj, 'cloudSilverLining', null, 0, 1.0, errors),
+    cloudEvolution: validateNumberField(cfObj, 'cloudEvolution', defStudio.cloudsAndFog.cloudEvolution, 0, 3.0, errors)!,
+    cirrusCoverage: validateNullableNumberField(cfObj, 'cirrusCoverage', null, 0, 1.0, errors),
+    altocumulusCoverage: validateNullableNumberField(cfObj, 'altocumulusCoverage', null, 0, 1.0, errors),
+    skyLightningOverride: validateNullableNumberField(cfObj, 'skyLightningOverride', null, 0, 1.0, errors),
+    skyRainCurtainsOverride: validateNullableNumberField(cfObj, 'skyRainCurtainsOverride', null, 0, 1.0, errors),
+    skySeaRipplesOverride: validateNullableNumberField(cfObj, 'skySeaRipplesOverride', null, 0, 3.0, errors),
+    skyRaymarchStepsOverride: skyStepsVal,
   };
 
   const natObj = isPlainObject(sObj.nature) ? sObj.nature : {};

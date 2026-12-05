@@ -8,6 +8,7 @@ import {
 } from '@babylonjs/core';
 import type { AtmosphereStudioConfig, LightingStudioConfig } from '../world/StudioConfig';
 import type { BiomeKind, RgbTuple, WorldWeatherState } from '../world/WorldState';
+import type { CinematicSkyFrameOutput } from './CinematicSkyModel';
 import type { SunProfile, TimeOfDayPreset } from './SunSystem';
 
 export interface AtmosphericLightingResult {
@@ -53,7 +54,8 @@ export function computeAtmosphericLighting(
   baseSunIntensity: number,
   baseHemiIntensity: number,
   atmStudio?: Partial<AtmosphereStudioConfig>,
-  lightStudio?: Partial<LightingStudioConfig>
+  lightStudio?: Partial<LightingStudioConfig>,
+  skyFrame?: CinematicSkyFrameOutput | null
 ): AtmosphericLightingResult {
   // Storm & heavy cloud attenuation of direct sunlight
   const stormAttenuation = clamp(
@@ -64,13 +66,26 @@ export function computeAtmosphericLighting(
 
   const flash = clamp(lightningFlash, 0, 1);
   const sunScale = atmStudio?.sunIntensityScale ?? 1.0;
-  const sunIntensity =
-    (baseSunIntensity *
-      weather.sunlightIntensity *
-      sunProfile.directIntensityScale *
-      stormAttenuation +
-      flash * baseSunIntensity * 1.45) *
-    sunScale;
+
+  let sunIntensity: number;
+  if (skyFrame) {
+    const physicalRatio = clamp(skyFrame.keyIntensity / 3.1, 0.0, 1.35);
+    sunIntensity =
+      (baseSunIntensity *
+        (0.25 + 0.75 * weather.sunlightIntensity) *
+        physicalRatio *
+        stormAttenuation +
+        flash * baseSunIntensity * 1.45) *
+      sunScale;
+  } else {
+    sunIntensity =
+      (baseSunIntensity *
+        weather.sunlightIntensity *
+        sunProfile.directIntensityScale *
+        stormAttenuation +
+        flash * baseSunIntensity * 1.45) *
+      sunScale;
+  }
 
   // Balanced ambient fill: preserves shaded tank silhouettes even under heavy overcast/storms
   const todAmbientBias =
@@ -83,21 +98,26 @@ export function computeAtmosphericLighting(
   const hemiScale = lightStudio?.hemiIntensityScale ?? 1.0;
   const ambientScale = lightStudio?.ambientIntensityScale ?? 1.0;
   const ambientHemiMod = 0.65 + 0.35 * ambientScale;
-  const baseHemi = clamp(
-    baseHemiIntensity * weather.ambientIntensity * todAmbientBias + flash * 0.65,
-    baseHemiIntensity * 0.55,
-    baseHemiIntensity * 1.35
-  );
-  const hemiIntensity = clamp(baseHemi * hemiScale * ambientHemiMod, 0.08, baseHemiIntensity * 3.0);
+  const skyHemiRatio = skyFrame ? clamp(skyFrame.hemiIntensity / 0.78, 0.14, 1.45) : 1.0;
 
-  // Sky-colored diffuse fill blended with horizon & storm slate
+  const baseHemi = clamp(
+    baseHemiIntensity * weather.ambientIntensity * todAmbientBias * skyHemiRatio + flash * 0.65,
+    skyFrame ? 0.1 : baseHemiIntensity * 0.55,
+    baseHemiIntensity * 1.5
+  );
+  const hemiIntensity = clamp(baseHemi * hemiScale * ambientHemiMod, 0.06, baseHemiIntensity * 3.0);
+
+  // Sky-colored diffuse fill blended with horizon & volumetric sky integration
+  const legacyFill: RgbTuple = [
+    clamp(weather.skyHorizonColor[0] * 0.55 + weather.skyTopColor[0] * 0.2 + 0.28, 0.32, 1),
+    clamp(weather.skyHorizonColor[1] * 0.55 + weather.skyTopColor[1] * 0.2 + 0.28, 0.35, 1),
+    clamp(weather.skyHorizonColor[2] * 0.55 + weather.skyTopColor[2] * 0.2 + 0.3, 0.38, 1),
+  ];
   const skyFillBase: RgbTuple = lightStudio?.hemiDiffuseOverride
     ? [...lightStudio.hemiDiffuseOverride]
-    : [
-        clamp(weather.skyHorizonColor[0] * 0.55 + weather.skyTopColor[0] * 0.2 + 0.28, 0.32, 1),
-        clamp(weather.skyHorizonColor[1] * 0.55 + weather.skyTopColor[1] * 0.2 + 0.28, 0.35, 1),
-        clamp(weather.skyHorizonColor[2] * 0.55 + weather.skyTopColor[2] * 0.2 + 0.3, 0.38, 1),
-      ];
+    : skyFrame
+      ? lerp3(legacyFill, skyFrame.hemiDiffuseNormalized, 0.75)
+      : legacyFill;
   const hemiDiffuse =
     flash > 0.01 ? lerp3(skyFillBase, [0.85, 0.92, 1.0], flash * 0.7) : skyFillBase;
 
@@ -116,7 +136,9 @@ export function computeAtmosphericLighting(
     if (weather.snowCoverage > 0.15) {
       groundColor = lerp3(groundColor, [0.46, 0.53, 0.62], weather.snowCoverage * 0.75);
     }
-    if (timeOfDay === 'sunrise' || timeOfDay === 'sunset') {
+    if (skyFrame) {
+      groundColor = lerp3(groundColor, skyFrame.hemiGroundNormalized, 0.45);
+    } else if (timeOfDay === 'sunrise' || timeOfDay === 'sunset') {
       groundColor = lerp3(groundColor, [0.44, 0.3, 0.24], 0.35);
     }
   }
@@ -136,14 +158,14 @@ export function computeAtmosphericLighting(
         ]
       : [0, 0, 0];
 
-  // Post-processing exposure/contrast tuning
+  // Post-processing exposure/contrast tuning (expanded range supports Blue hour / Moonlit night)
   const exposureBias = lightStudio?.exposureBias ?? 1.0;
   const contrastMul = lightStudio?.contrast ?? 1.0;
   const exposure = clamp(
     (1.04 + (weather.sunlightIntensity - 0.85) * 0.08 - weather.cloudDensity * 0.05 + flash * 0.18) *
       exposureBias,
-    0.45,
-    2.2
+    0.2,
+    4.2
   );
   const contrast = clamp(
     (1.12 - weather.fogDensity * 14 + weather.sunlightIntensity * 0.03) * contrastMul,
@@ -204,7 +226,8 @@ export class AtmosphericLighting {
     lightningFlash = 0,
     atmStudio?: Partial<AtmosphereStudioConfig>,
     lightStudio?: Partial<LightingStudioConfig>,
-    baseBloomEnabled?: boolean
+    baseBloomEnabled?: boolean,
+    skyFrame?: CinematicSkyFrameOutput | null
   ): AtmosphericLightingResult {
     const result = computeAtmosphericLighting(
       weather,
@@ -215,7 +238,8 @@ export class AtmosphericLighting {
       this.baseSunIntensity,
       this.baseHemiIntensity,
       atmStudio,
-      lightStudio
+      lightStudio,
+      skyFrame
     );
 
     if (this.scene) {
@@ -256,6 +280,15 @@ export class AtmosphericLighting {
         }
         if (lightStudio.bloomThreshold !== undefined) {
           this.defaultPipeline.bloomThreshold = lightStudio.bloomThreshold;
+        }
+
+        const grain = lightStudio.filmGrainIntensity ?? 0;
+        if (grain > 0.005) {
+          this.defaultPipeline.grainEnabled = true;
+          this.defaultPipeline.grain.animated = true;
+          this.defaultPipeline.grain.intensity = grain * 18;
+        } else {
+          this.defaultPipeline.grainEnabled = false;
         }
       }
 

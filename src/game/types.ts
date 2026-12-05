@@ -108,6 +108,24 @@ export interface WeatherState {
   turbulence: number; // jitter factor on high-drag shells
 }
 
+export type TankSpawnRole = 'peak' | 'ridge' | 'valley' | 'flank';
+
+export interface TankSpawnPoint {
+  x: number;
+  z: number;
+  role: TankSpawnRole;
+}
+
+export type TerrainTopographyProfile =
+  | 'valley-river'
+  | 'dune-basin'
+  | 'alpine-ridge'
+  | 'archipelago'
+  | 'ocean-shore'
+  | 'desert-canyon'
+  | 'deep-valley'
+  | 'caldera';
+
 export interface LevelTypography {
   titleFontClass: string;
   trackingClass: string;
@@ -123,8 +141,8 @@ export interface LevelConfig {
   theater: string;
   biome: 'grass' | 'sand' | 'snow' | 'coastal';
   description: string;
-  width: number; // world X span (e.g. 220m)
-  depth: number; // world Z span (e.g. 110m)
+  width: number; // world X span (e.g. 280..320m)
+  depth: number; // world Z span (e.g. 180..200m)
   gridX: number; // heightmap resolution X
   gridZ: number; // heightmap resolution Z
   waterLevel: number;
@@ -140,6 +158,8 @@ export interface LevelConfig {
   typography: LevelTypography;
   seed: number;
   spawnXs?: [number, number, number, number];
+  spawnPoints?: readonly [TankSpawnPoint, TankSpawnPoint, TankSpawnPoint, TankSpawnPoint];
+  terrainProfile?: TerrainTopographyProfile;
   waterBody?: 'ocean' | 'coastal' | 'lake' | 'river';
   oceanSide?: 'all' | 'left';
 }

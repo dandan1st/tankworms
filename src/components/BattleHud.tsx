@@ -384,9 +384,9 @@ export function BattleHud({
               <input
                 id="yaw-slider"
                 type="range"
-                min={-45}
-                max={45}
-                value={Math.max(-45, Math.min(45, turretYawDeg))}
+                min={-180}
+                max={180}
+                value={Math.max(-180, Math.min(180, turretYawDeg))}
                 disabled={!canControl}
                 onChange={(e) => onSetAim(undefined, undefined, Number(e.target.value))}
                 className="w-full artillery-slider"

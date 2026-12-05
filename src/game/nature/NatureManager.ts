@@ -71,13 +71,16 @@ export function isScenicPlacementSafe(
   waterLevel: number,
   covers: readonly CoverObject[],
   minCoverClearance = 3.8,
-  spawnXs: readonly number[] = [-68, -46, 46, 68]
+  spawnPointsOrXs: readonly number[] | ReadonlyArray<{ x: number; z: number }> = [-68, -46, 46, 68],
+  enforceLegacyCenterLane = typeof spawnPointsOrXs[0] === 'number'
 ): boolean {
   if (y < waterLevel + 0.35) return false;
-  if (Math.abs(z) < 7.5) return false;
+  if (enforceLegacyCenterLane && Math.abs(z) < 7.5) return false;
 
-  for (const sx of spawnXs) {
-    if (Math.hypot(x - sx, z) < 11.5) return false;
+  for (const sp of spawnPointsOrXs) {
+    const sx = typeof sp === 'number' ? sp : sp.x;
+    const sz = typeof sp === 'number' ? 0 : sp.z;
+    if (Math.hypot(x - sx, z - sz) < 11.5) return false;
   }
 
   for (const c of covers) {
@@ -320,22 +323,19 @@ export class NatureManager {
       if (targetForSp <= 0) continue;
 
       const list: ScenicTreeInstance[] = [];
+      const levelSpawns: ReadonlyArray<{ x: number; z: number }> =
+        level.spawnPoints ?? (level.spawnXs ?? [-68, -46, 46, 68]).map((x) => ({ x, z: 0 }));
       for (let attempt = 0; attempt < targetForSp * 3 && list.length < targetForSp; attempt++) {
         seedIdx++;
         const rx = (seededRandom(level.seed, seedIdx * 17 + 1) * 2 - 1) * halfW;
-        const rzRand = seededRandom(level.seed, seedIdx * 17 + 2);
-        const rz =
-          rzRand < 0.14 && Math.abs(rx) > 70
-            ? -14 - rzRand * 100
-            : 10 + rzRand * (halfD - 10);
+        const rz = (seededRandom(level.seed, seedIdx * 17 + 2) * 2 - 1) * halfD;
 
         const ry = sampleHeight(rx, rz);
-        const spawnXs = level.spawnXs ?? [-68, -46, 46, 68];
-        if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 4.2, spawnXs)) continue;
+        if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 4.2, levelSpawns, false)) continue;
         if (sampleNormalY(rx, rz) < 0.74) continue;
 
         const varRand = seededRandom(level.seed, seedIdx * 17 + 4) - 0.5;
-        const instScale = Math.max(0.28, (1.06 + varRand * sizeVariation) * sizeScale);
+        const instScale = Math.max(0.55, (0.98 + varRand * sizeVariation) * sizeScale);
 
         list.push({
           species: sp,
@@ -451,18 +451,15 @@ export class NatureManager {
       const matrices: number[] = [];
       const colors: number[] = [];
       let placed = 0;
+      const levelSpawns: ReadonlyArray<{ x: number; z: number }> =
+        level.spawnPoints ?? (level.spawnXs ?? [-68, -46, 46, 68]).map((x) => ({ x, z: 0 }));
       for (let i = 0; i < count * 2 && placed < count; i++) {
         const rx = (seededRandom(level.seed + seedOffset, i * 13 + 1) * 2 - 1) * (level.width * 0.45);
         const rz = (seededRandom(level.seed + seedOffset, i * 13 + 2) * 2 - 1) * (level.depth * 0.44);
         const ry = sampleHeight(rx, rz);
 
-        const spawnXs = level.spawnXs ?? [-68, -46, 46, 68];
-        if (allowNearLane) {
-          if (Math.abs(rz) < 5.5) continue;
-          if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 2.8, spawnXs)) continue;
-        } else {
-          if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, 3.2, spawnXs)) continue;
-        }
+        const clearance = allowNearLane ? 2.8 : 3.2;
+        if (!isScenicPlacementSafe(rx, rz, ry, level.waterLevel, covers, clearance, levelSpawns, false)) continue;
 
         if (sampleNormalY(rx, rz) < minNormalY) continue;
 
@@ -493,12 +490,12 @@ export class NatureManager {
       return { mesh, count: placed };
     };
 
-    const bushRes = buildPropBatch(primaryShrub, Math.ceil(shrubCount * 0.55), 300, 0.76, 0.7, 1.35, false);
+    const bushRes = buildPropBatch(primaryShrub, Math.ceil(shrubCount * 0.55), 300, 0.76, 0.55, 0.92, false);
     if (bushRes) {
       this.shrubMeshes.push(bushRes.mesh);
       this.shrubCountTotal += bushRes.count;
     }
-    const fernRes = buildPropBatch(fernShrub, Math.floor(shrubCount * 0.45), 450, 0.76, 0.75, 1.4, true);
+    const fernRes = buildPropBatch(fernShrub, Math.floor(shrubCount * 0.45), 450, 0.76, 0.42, 0.72, true);
     if (fernRes) {
       this.shrubMeshes.push(fernRes.mesh);
       this.shrubCountTotal += fernRes.count;
@@ -521,12 +518,12 @@ export class NatureManager {
       this.materials
     );
 
-    const pebRes = buildPropBatch(pebbles, Math.ceil(stoneCount * 0.6), 600, 0.55, 0.65, 1.3, true);
+    const pebRes = buildPropBatch(pebbles, Math.ceil(stoneCount * 0.6), 600, 0.55, 0.24, 0.48, true);
     if (pebRes) {
       this.stoneMeshes.push(pebRes.mesh);
       this.stoneCountTotal += pebRes.count;
     }
-    const stoneRes = buildPropBatch(fieldstone, Math.floor(stoneCount * 0.4), 750, 0.58, 0.45, 0.9, false);
+    const stoneRes = buildPropBatch(fieldstone, Math.floor(stoneCount * 0.4), 750, 0.58, 0.38, 0.78, false);
     if (stoneRes) {
       this.stoneMeshes.push(stoneRes.mesh);
       this.stoneCountTotal += stoneRes.count;
@@ -543,55 +540,127 @@ export class NatureManager {
     natureStudio?: NatureStudioConfig
   ): void {
     const grassScale = natureStudio?.grassDensityScale ?? 1.0;
+    const grassHeightScale = natureStudio?.grassHeightScale ?? 1.0;
     const grassVar = natureStudio?.grassVariation ?? 0.85;
-    const targetTufts = Math.round(
-      config.grassTuftCount *
-        (level.biome === 'sand' ? 0.35 : level.biome === 'snow' ? 0.5 : 1.0) *
-        grassScale
-    );
+    const isGrassBiome = level.biome === 'grass' || level.biome === 'coastal';
     const placements: GrassPlacement[] = [];
 
-    for (let i = 0; i < targetTufts * 2 && placements.length < targetTufts; i++) {
-      const rx = (seededRandom(level.seed + 900, i * 11 + 1) * 2 - 1) * (level.width * 0.46);
-      const rz = (seededRandom(level.seed + 900, i * 11 + 2) * 2 - 1) * (level.depth * 0.44);
-      if (Math.abs(rz) < 5.2) continue;
-      const ry = sampleHeight(rx, rz);
-      if (ry < level.waterLevel + 0.32) continue;
-      if (sampleNormalY(rx, rz) < 0.78) continue;
+    const levelSpawns: ReadonlyArray<{ x: number; z: number }> =
+      level.spawnPoints ?? (level.spawnXs ?? [-68, -46, 46, 68]).map((x) => ({ x, z: 0 }));
 
-      let blocked = false;
-      const spawnXs = level.spawnXs ?? [-68, -46, 46, 68];
-      for (const sx of spawnXs) {
-        if (Math.hypot(rx - sx, rz) < 9.5) {
-          blocked = true;
-          break;
+    if (isGrassBiome) {
+      // Stratified jittered grid carpeting 100% of grassy terrain surfaces (above shoreline mud & below sheer cliff rock)
+      const targetCells = Math.max(
+        180,
+        Math.round(config.grassTuftCount * grassScale * 1.08)
+      );
+      const spanX = level.width * 0.96;
+      const spanZ = level.depth * 0.94;
+      const cellSize = Math.max(1.3, Math.sqrt((spanX * spanZ) / targetCells));
+      const cols = Math.max(8, Math.round(spanX / cellSize));
+      const rows = Math.max(8, Math.round(spanZ / cellSize));
+      const dxCell = spanX / cols;
+      const dzCell = spanZ / rows;
+      const startX = -spanX * 0.5;
+      const startZ = -spanZ * 0.5;
+      // LOD1 mat already spans ~2.3m locally, so ~0.54*cell keeps dense overlap without stretching blade thickness
+      const overlapXZ = Math.max(0.95, Math.max(dxCell, dzCell) * 0.54);
+
+      for (let gz = 0; gz < rows; gz++) {
+        for (let gx = 0; gx < cols; gx++) {
+          const cellSeed = level.seed + 900 + gz * 997 + gx * 131;
+          const jx = (seededRandom(cellSeed, 1) - 0.5) * 0.92 * dxCell;
+          const jz = (seededRandom(cellSeed, 2) - 0.5) * 0.92 * dzCell;
+          const rx = startX + (gx + 0.5) * dxCell + jx;
+          const rz = startZ + (gz + 0.5) * dzCell + jz;
+
+          const ry = sampleHeight(rx, rz);
+          const minElevation = level.biome === 'coastal' ? level.waterLevel + 0.72 : level.waterLevel + 0.52;
+          if (ry < minElevation) continue;
+
+          const ny = sampleNormalY(rx, rz);
+          // Match GroundEffects cliff threshold cleanly so all grassy meadows & slopes are blanketed
+          if (ny < 0.72) continue;
+
+          let blockedByCover = false;
+          for (const c of covers) {
+            if (Math.hypot(rx - c.x, rz - c.z) < c.radius * 0.45 + 0.4) {
+              blockedByCover = true;
+              break;
+            }
+          }
+          if (blockedByCover) continue;
+
+          // Gently tamp height directly beneath tank spawn pads so tanks sit naturally in grass
+          let spawnTamp = 1.0;
+          for (const sp of levelSpawns) {
+            const distSp = Math.hypot(rx - sp.x, rz - sp.z);
+            if (distSp < 4.2) {
+              spawnTamp = Math.min(spawnTamp, 0.56 + (distSp / 4.2) * 0.35);
+            }
+          }
+
+          const rScale = seededRandom(cellSeed, 3) - 0.5;
+          const rHeight = seededRandom(cellSeed, 4) - 0.5;
+          const meadowWave = 0.92 + 0.22 * Math.sin(rx * 0.08 + rz * 0.11);
+          const sxz = overlapXZ * (1.0 + rScale * 0.26 * grassVar);
+          const sy = Math.max(
+            0.42,
+            0.9 * grassHeightScale * meadowWave * spawnTamp * (1.0 + rHeight * 0.42 * grassVar)
+          );
+
+          placements.push({
+            x: rx,
+            y: ry,
+            z: rz,
+            rotY: seededRandom(cellSeed, 5) * Math.PI * 2,
+            scaleX: sxz,
+            scaleY: sy,
+            scaleZ: sxz,
+            phase: (rx * 0.45 + rz * 0.35) % (Math.PI * 2),
+            tint: seededRandom(cellSeed, 6),
+            active: true,
+          });
         }
       }
-      if (blocked) continue;
-      for (const c of covers) {
-        if (Math.hypot(rx - c.x, rz - c.z) < c.radius + 1.6) {
-          blocked = true;
-          break;
-        }
-      }
-      if (blocked) continue;
+    } else {
+      // Arid & alpine biomes keep scattered sheltered tufts rather than continuous meadow turf
+      const targetTufts = Math.round(
+        config.grassTuftCount * (level.biome === 'sand' ? 0.06 : 0.1) * grassScale
+      );
+      for (let i = 0; i < targetTufts * 2 && placements.length < targetTufts; i++) {
+        const rx = (seededRandom(level.seed + 900, i * 11 + 1) * 2 - 1) * (level.width * 0.46);
+        const rz = (seededRandom(level.seed + 900, i * 11 + 2) * 2 - 1) * (level.depth * 0.44);
+        const ry = sampleHeight(rx, rz);
+        if (ry < level.waterLevel + 0.45) continue;
+        if (sampleNormalY(rx, rz) < 0.8) continue;
 
-      const rScale = seededRandom(level.seed + 900, i * 11 + 3) - 0.5;
-      const rHeight = seededRandom(level.seed + 900, i * 11 + 4) - 0.5;
-      const sxz = Math.max(0.45, 1.05 + rScale * 0.75 * grassVar);
-      const sy = Math.max(0.4, 1.02 + rHeight * 0.85 * grassVar);
-      placements.push({
-        x: rx,
-        y: ry,
-        z: rz,
-        rotY: seededRandom(level.seed + 900, i * 11 + 5) * Math.PI * 2,
-        scaleX: sxz,
-        scaleY: sy,
-        scaleZ: sxz,
-        phase: (rx * 0.45 + rz * 0.35) % (Math.PI * 2),
-        tint: seededRandom(level.seed + 900, i * 11 + 6),
-        active: true,
-      });
+        let blocked = false;
+        for (const c of covers) {
+          if (Math.hypot(rx - c.x, rz - c.z) < c.radius + 1.2) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+
+        const rScale = seededRandom(level.seed + 900, i * 11 + 3) - 0.5;
+        const rHeight = seededRandom(level.seed + 900, i * 11 + 4) - 0.5;
+        const sxz = Math.max(0.5, 0.92 + rScale * 0.45 * grassVar);
+        const sy = Math.max(0.4, 0.85 * grassHeightScale + rHeight * 0.45 * grassVar);
+        placements.push({
+          x: rx,
+          y: ry,
+          z: rz,
+          rotY: seededRandom(level.seed + 900, i * 11 + 5) * Math.PI * 2,
+          scaleX: sxz,
+          scaleY: sy,
+          scaleZ: sxz,
+          phase: (rx * 0.45 + rz * 0.35) % (Math.PI * 2),
+          tint: seededRandom(level.seed + 900, i * 11 + 6),
+          active: true,
+        });
+      }
     }
 
     this.grassSystem = new GrassSystem(scene, level, config, this.materials, placements);

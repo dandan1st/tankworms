@@ -1,4 +1,5 @@
 import {
+  CascadedShadowGenerator,
   Color3,
   DirectionalLight,
   DynamicTexture,
@@ -55,6 +56,8 @@ import {
 } from './rules';
 import { AssetLoader } from './graphics/loaders/AssetLoader';
 import { ProceduralTextureFactory } from './graphics/procedural/ProceduralTextureFactory';
+import { BattlefieldCameraController } from './camera/BattlefieldCameraController';
+import { TerrainVisibilityController } from './camera/TerrainVisibilityController';
 import { createTerrainPBRCustomMaterial } from './nature/NatureMaterials';
 import { BabylonUIManager } from './ui/BabylonUIManager';
 import { HavokManager } from './physics/HavokManager';
@@ -128,7 +131,7 @@ export class BattlefieldController {
   private camera: UniversalCamera | null = null;
   private sunLight: DirectionalLight | null = null;
   private hemiLight: HemisphericLight | null = null;
-  private shadowGenerator: ShadowGenerator | null = null;
+  private shadowGenerator: CascadedShadowGenerator | null = null;
   private sceneInstrumentation: SceneInstrumentation | null = null;
   private currentShadowMapSize = 1024;
   private currentShadowSoftness: number | null = null;
@@ -249,9 +252,11 @@ export class BattlefieldController {
 
   private camPos = new Vector3(0, 32, -82);
   private camTarget = new Vector3(0, 4, 0);
+  private cameraController = new BattlefieldCameraController();
+  private terrainVisibility = new TerrainVisibilityController();
   private keysPressed = new Set<string>();
-  private userOrbitOffset = new Vector3(0, 0, 0);
   private isDragging = false;
+  private dragMode: 'orbit' | 'pan' = 'orbit';
   private lastPointerX = 0;
   private lastPointerY = 0;
 
@@ -260,7 +265,6 @@ export class BattlefieldController {
     mode: CameraMode;
     pos: Vector3;
     target: Vector3;
-    orbit: Vector3;
   } | null = null;
   private freeCamYaw = 0;
   private freeCamPitch = 0.25;
@@ -382,8 +386,8 @@ export class BattlefieldController {
 
     this.camera = new UniversalCamera('main-cam', new Vector3(0, 32, -82), this.scene);
     this.camera.minZ = 0.5;
-    this.camera.maxZ = 1400;
-    this.camera.fov = 0.78;
+    this.camera.maxZ = 1800;
+    this.camera.fov = 0.54;
 
     this.worldController = new WorldController(this.level, this.isSoftwareGl);
     this.textureFactory = new ProceduralTextureFactory(
@@ -545,7 +549,13 @@ export class BattlefieldController {
     const shadowMapSize = Math.min(profile.shadowMapSize, this.webgl2Caps.maxTextureSize);
     this.currentShadowMapSize = shadowMapSize;
     this.currentShadowSoftness = profile.shadowSoftness;
-    this.shadowGenerator = new ShadowGenerator(shadowMapSize, this.sunLight);
+    this.shadowGenerator = new CascadedShadowGenerator(shadowMapSize, this.sunLight);
+    this.shadowGenerator.numCascades = this.isSoftwareGl ? 2 : 4;
+    this.shadowGenerator.stabilizeCascades = true;
+    this.shadowGenerator.lambda = 0.72;
+    this.shadowGenerator.cascadeBlendPercentage = 0.08;
+    this.shadowGenerator.autoCalcDepthBounds = false;
+    this.shadowGenerator.shadowMaxZ = profile.shadowDistance;
     this.shadowGenerator.usePercentageCloserFiltering = !this.isSoftwareGl;
     this.shadowGenerator.filteringQuality =
       this.isSoftwareGl || profile.shadowSoftness < 0.6
@@ -553,8 +563,8 @@ export class BattlefieldController {
         : profile.shadowSoftness > 1.2
           ? ShadowGenerator.QUALITY_HIGH
           : ShadowGenerator.QUALITY_MEDIUM;
-    this.shadowGenerator.bias = this.isSoftwareGl ? 0.005 : 0.0018;
-    this.shadowGenerator.normalBias = this.isSoftwareGl ? 0.055 : 0.035;
+    this.shadowGenerator.bias = this.isSoftwareGl ? 0.005 : 0.0022;
+    this.shadowGenerator.normalBias = this.isSoftwareGl ? 0.055 : 0.032;
 
     this.flashLight = new PointLight('blast-flash', new Vector3(0, -50, 0), this.scene);
     this.flashLight.diffuse = new Color3(1.0, 0.65, 0.2);
@@ -594,7 +604,7 @@ export class BattlefieldController {
     dotMat.alpha = 0.85;
 
     for (let i = 0; i < 48; i++) {
-      const dot = MeshBuilder.CreateSphere(`arc-dot-${i}`, { diameter: 0.42 }, this.scene);
+      const dot = MeshBuilder.CreateSphere(`arc-dot-${i}`, { diameter: 0.22 }, this.scene);
       dot.material = dotMat;
       dot.isVisible = false;
       dot.isPickable = false;
@@ -621,7 +631,8 @@ export class BattlefieldController {
     this.impactFocusPoint = null;
     this.aiThinkTimer = 0;
     this.lastEventBanner = null;
-    this.userOrbitOffset.set(0, 0, 0);
+    this.cameraController.resetForLevel(this.level);
+    this.terrainVisibility.reset();
     this.adaptiveWarmupTimer = 3.5;
     this.adaptiveHighFrameTimeSec = 0;
 
@@ -679,18 +690,25 @@ export class BattlefieldController {
     }
     this.recomputeTerrainColorsAndNormals();
 
-    // 3. Squads & Tanks
+    // 3. Squads & Tanks across multi-level 3D terrain
     this.tanks = createTankSquads(
       this.playerLivery,
       this.playerUpgrades,
       sampleH,
       false,
-      this.level.spawnXs
+      this.level.spawnPoints ?? this.level.spawnXs,
+      this.level
     );
     this.activeTankId = this.tanks[0].id;
 
     for (const t of this.tanks) {
-      const rig = buildTankRig(t, this.scene, this.shadowGenerator, this.armorTex!);
+      const rig = buildTankRig(
+        t,
+        this.scene,
+        this.shadowGenerator,
+        this.armorTex!,
+        this.textureFactory
+      );
       this.tankRigs.set(t.id, rig);
       this.syncTankRig(t, rig);
     }
@@ -714,7 +732,8 @@ export class BattlefieldController {
         this.shadowGenerator,
         this.concreteTex!,
         natureMats,
-        this.woodCrateTex
+        this.woodCrateTex,
+        this.textureFactory
       );
       this.coverRigs.set(c.id, crig);
     }
@@ -747,14 +766,24 @@ export class BattlefieldController {
       this.worldController?.setWaterReflectionTexture(this.pipelineHandles.mirrorTexture);
     }
     this.refreshMirrorRenderList();
-    if (this.phase === 'title' && this.camera) {
-      if (this.level.oceanSide === 'left') {
-        this.camPos.set(-34, 16.5, -46);
-        this.camTarget.set(10, 2.2, 1);
-      } else {
-        this.camPos.set(-44, 13.5, -34);
-        this.camTarget.set(-8, 2.8, 0);
+    if (this.camera) {
+      const hero = this.tanks[0];
+      if (this.phase === 'title') {
+        if (this.level.oceanSide === 'left') {
+          this.camPos.set(-34, Math.max(18, (hero?.y ?? 2) + 16), -58);
+          this.camTarget.set(22, (hero?.y ?? 2) + 2, 0);
+        } else {
+          const hx = hero ? hero.x : -40;
+          const hz = hero ? hero.z : 0;
+          const hy = hero ? hero.y : 4;
+          this.camPos.set(hx * 0.55 - 24, hy + 24, hz - 64);
+          this.camTarget.set(hx * 0.2, hy + 2.5, hz * 0.25);
+        }
+      } else if (hero) {
+        this.camPos.set(hero.x - 18, hero.y + 22, hero.z - 46);
+        this.camTarget.set(hero.x, hero.y + 2.0, hero.z);
       }
+      this.cameraController.syncImmediate(this.camPos, this.camTarget);
       this.camera.position.copyFrom(this.camPos);
       this.camera.setTarget(this.camTarget);
     }
@@ -1122,7 +1151,6 @@ export class BattlefieldController {
         mode: this.cameraMode,
         pos: this.camPos.clone(),
         target: this.camTarget.clone(),
-        orbit: this.userOrbitOffset.clone(),
       };
       if (this.camera) {
         const dir = this.camTarget.subtract(this.camPos).normalize();
@@ -1134,7 +1162,6 @@ export class BattlefieldController {
         this.cameraMode = this.savedCamState.mode;
         this.camPos.copyFrom(this.savedCamState.pos);
         this.camTarget.copyFrom(this.savedCamState.target);
-        this.userOrbitOffset.copyFrom(this.savedCamState.orbit);
         this.savedCamState = null;
       }
     }
@@ -1251,12 +1278,21 @@ export class BattlefieldController {
     if (this.currentShadowDistance !== targetDistance) {
       this.currentShadowDistance = targetDistance;
       this.sunLight.shadowMaxZ = targetDistance;
+      if (this.shadowGenerator) {
+        this.shadowGenerator.shadowMaxZ = targetDistance;
+      }
     }
 
     if (this.currentShadowMapSize !== targetRes || !this.shadowGenerator) {
       this.currentShadowMapSize = targetRes;
       this.shadowGenerator?.dispose();
-      this.shadowGenerator = new ShadowGenerator(targetRes, this.sunLight);
+      this.shadowGenerator = new CascadedShadowGenerator(targetRes, this.sunLight);
+      this.shadowGenerator.numCascades = tier === 'low' || this.isSoftwareGl ? 2 : 4;
+      this.shadowGenerator.stabilizeCascades = true;
+      this.shadowGenerator.lambda = 0.72;
+      this.shadowGenerator.cascadeBlendPercentage = 0.08;
+      this.shadowGenerator.autoCalcDepthBounds = false;
+      this.shadowGenerator.shadowMaxZ = targetDistance;
       this.shadowGenerator.usePercentageCloserFiltering = !this.isSoftwareGl;
       this.shadowGenerator.filteringQuality =
         this.isSoftwareGl || targetSoftness < 0.6
@@ -1264,8 +1300,8 @@ export class BattlefieldController {
           : targetSoftness > 1.2
             ? ShadowGenerator.QUALITY_HIGH
             : ShadowGenerator.QUALITY_MEDIUM;
-      this.shadowGenerator.bias = this.isSoftwareGl ? 0.005 : 0.0018;
-      this.shadowGenerator.normalBias = this.isSoftwareGl ? 0.055 : 0.035;
+      this.shadowGenerator.bias = this.isSoftwareGl ? 0.005 : 0.0022;
+      this.shadowGenerator.normalBias = this.isSoftwareGl ? 0.055 : 0.032;
 
       for (const rig of this.tankRigs.values()) {
         rig.root.getChildMeshes().forEach((m) => {
@@ -1410,7 +1446,7 @@ export class BattlefieldController {
 
   public setCameraMode(mode: CameraMode) {
     this.cameraMode = mode;
-    this.userOrbitOffset.set(0, 0, 0);
+    this.cameraController.setModeDefaults(mode, true);
     soundEngine.playClick();
     this.emitHud();
   }
@@ -1513,7 +1549,7 @@ export class BattlefieldController {
     if (!this.scene) return;
     const mesh = MeshBuilder.CreateSphere(
       proj.id,
-      { diameter: proj.isSubmunition ? 0.52 : proj.ammoType === 'ap' ? 0.56 : 0.74 },
+      { diameter: proj.isSubmunition ? 0.18 : proj.ammoType === 'ap' ? 0.2 : 0.26 },
       this.scene
     );
     const mat = new StandardMaterial(`mat-${proj.id}`, this.scene);
@@ -1756,65 +1792,117 @@ export class BattlefieldController {
   private handlePlayerTurnInput(tank: TankState, dt: number) {
     if (this.freeCameraActive) return;
     let moved = false;
-    const moveDir =
+
+    const shiftHeld =
+      this.keysPressed.has('ShiftLeft') || this.keysPressed.has('ShiftRight');
+
+    // Camera-relative 3D driving across X & Z
+    const rightInput =
       (this.keysPressed.has('KeyD') || this.keysPressed.has('ArrowRight') ? 1 : 0) -
       (this.keysPressed.has('KeyA') || this.keysPressed.has('ArrowLeft') ? 1 : 0);
+    const forwardInput =
+      (this.keysPressed.has('KeyR') ||
+      (shiftHeld && (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp')))
+        ? 1
+        : 0) -
+      (this.keysPressed.has('KeyF') ||
+      (shiftHeld && (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown')))
+        ? 1
+        : 0);
 
-    if (moveDir !== 0 && tank.fuel > 0) {
-      const speed = 7.5 + tank.upgrades.engineLevel * 1.1;
-      const stepX = moveDir * speed * dt;
-      const nextX = Math.max(-this.level.width * 0.45, Math.min(this.level.width * 0.45, tank.x + stepX));
-      const nextH = sampleHeightFromGrid(this.heights, this.level, nextX, tank.z);
+    if ((rightInput !== 0 || forwardInput !== 0) && tank.fuel > 0) {
+      const basis = this.cameraController.getHorizontalBasis();
+      let dirX = basis.rightX * rightInput + basis.forwardX * forwardInput;
+      let dirZ = basis.rightZ * rightInput + basis.forwardZ * forwardInput;
+      const dirLen = Math.hypot(dirX, dirZ) || 1;
+      dirX /= dirLen;
+      dirZ /= dirLen;
 
-      // Steep cliff resistance unless engine upgraded
-      const slope = (nextH - tank.y) / (Math.abs(stepX) + 0.001);
-      const maxClimb = 1.15 + tank.upgrades.engineLevel * 0.25;
-      if (slope <= maxClimb) {
-        tank.x = nextX;
-        tank.y = nextH;
-        // Turn tank heading smoothly toward travel direction while keeping turret oriented
-        const targetHeading = moveDir > 0 ? 0 : Math.PI;
-        if (Math.abs(tank.headingRad - targetHeading) > 0.01) {
-          const prevWorldYaw = tank.headingRad + tank.turretYawRad;
-          tank.headingRad = targetHeading;
-          tank.turretYawRad = prevWorldYaw - tank.headingRad;
-        }
-        tank.fuel = Math.max(0, tank.fuel - Math.abs(stepX) * 2.4);
-        moved = true;
+      const speed = 8.2 + tank.upgrades.engineLevel * 1.15;
+      const stepDist = speed * dt;
+      const maxX = this.level.width * 0.46;
+      const maxZ = this.level.depth * 0.46;
+      const nextX = Math.max(-maxX, Math.min(maxX, tank.x + dirX * stepDist));
+      const nextZ = Math.max(-maxZ, Math.min(maxZ, tank.z + dirZ * stepDist));
+      const actualDist = Math.hypot(nextX - tank.x, nextZ - tank.z);
 
-        const rig = this.tankRigs.get(tank.id);
-        if (rig) {
-          rig.wheels.forEach((w) => {
-            w.rotation.y += moveDir * dt * 8;
-          });
-        }
+      if (actualDist > 0.0005) {
+        const nextH = sampleHeightFromGrid(this.heights, this.level, nextX, nextZ);
+        const slope = (nextH - tank.y) / (actualDist + 0.001);
+        const maxClimb = 1.2 + tank.upgrades.engineLevel * 0.25;
 
-        // Reactive terrain tread dust/sand/snow & engine exhaust particles
-        this.vfxManager?.emitTankDrivingEffects(tank, moveDir, dt);
+        const blockedByTank = this.tanks.some(
+          (other) =>
+            other.id !== tank.id &&
+            other.alive &&
+            Math.hypot(nextX - other.x, nextZ - other.z) < 4.2
+        );
+        const blockedByCover = this.covers.some(
+          (c) =>
+            !c.destroyed &&
+            c.kind !== 'crate' &&
+            Math.hypot(nextX - c.x, nextZ - c.z) < c.radius + 1.45
+        );
 
-        this.treadSoundCooldown -= dt;
-        if (this.treadSoundCooldown <= 0) {
-          soundEngine.playTreadStep();
-          this.treadSoundCooldown = 0.14;
-        }
+        if (slope <= maxClimb && !blockedByTank && !blockedByCover) {
+          tank.x = nextX;
+          tank.z = nextZ;
+          tank.y = nextH;
 
-        // Check deep water hazard
-        if (tank.y < this.level.waterLevel - 1.15) {
-          tank.hp = 0;
-          tank.alive = false;
-          this.havokManager?.removeTankShield(tank.id);
-          const waterPos = new Vector3(tank.x, this.level.waterLevel, tank.z);
-          this.vfxManager?.triggerExplosion({
-            origin: waterPos,
-            normal: Vector3.Up(),
-            radius: 9.0,
-            intensity: 0.95,
-            hitWater: true,
-            onFlash: (o, s) => this.triggerFlash(o, s),
-          });
-          soundEngine.playExplosion(0.9, true);
-          this.setBanner(`${tank.name} submerged in deep water!`);
-          this.impactHoldTimer = 0.9;
+          // Smoothly rotate chassis toward 3D travel heading while preserving world turret aim
+          const targetHeading = Math.atan2(dirZ, dirX);
+          let deltaH = targetHeading - tank.headingRad;
+          while (deltaH > Math.PI) deltaH -= Math.PI * 2;
+          while (deltaH < -Math.PI) deltaH += Math.PI * 2;
+
+          if (Math.abs(deltaH) > 0.005) {
+            const turnStep = Math.sign(deltaH) * Math.min(Math.abs(deltaH), dt * 7.5);
+            const prevWorldYaw = tank.headingRad + tank.turretYawRad;
+            tank.headingRad += turnStep;
+            let relYaw = prevWorldYaw - tank.headingRad;
+            while (relYaw > Math.PI) relYaw -= Math.PI * 2;
+            while (relYaw < -Math.PI) relYaw += Math.PI * 2;
+            tank.turretYawRad = relYaw;
+          }
+
+          tank.fuel = Math.max(0, tank.fuel - actualDist * 2.1);
+          moved = true;
+
+          const rig = this.tankRigs.get(tank.id);
+          if (rig) {
+            const wheelSign = rightInput !== 0 ? rightInput : forwardInput;
+            rig.wheels.forEach((w) => {
+              w.rotation.y += wheelSign * dt * 8;
+            });
+          }
+
+          // Reactive terrain tread dust/sand/snow & engine exhaust particles
+          this.vfxManager?.emitTankDrivingEffects(tank, rightInput || forwardInput, dt);
+
+          this.treadSoundCooldown -= dt;
+          if (this.treadSoundCooldown <= 0) {
+            soundEngine.playTreadStep();
+            this.treadSoundCooldown = 0.14;
+          }
+
+          // Check deep water hazard
+          if (tank.y < this.level.waterLevel - 1.15) {
+            tank.hp = 0;
+            tank.alive = false;
+            this.havokManager?.removeTankShield(tank.id);
+            const waterPos = new Vector3(tank.x, this.level.waterLevel, tank.z);
+            this.vfxManager?.triggerExplosion({
+              origin: waterPos,
+              normal: Vector3.Up(),
+              radius: 9.0,
+              intensity: 0.95,
+              hitWater: true,
+              onFlash: (o, s) => this.triggerFlash(o, s),
+            });
+            soundEngine.playExplosion(0.9, true);
+            this.setBanner(`${tank.name} submerged in deep water!`);
+            this.impactHoldTimer = 0.9;
+          }
         }
       }
     } else {
@@ -1822,10 +1910,11 @@ export class BattlefieldController {
       this.vfxManager?.emitTankDrivingEffects(tank, 0, dt);
     }
 
-    // Barrel Pitch (W / S or ArrowUp / ArrowDown)
-    const pitchInput =
-      (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp') ? 1 : 0) -
-      (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown') ? 1 : 0);
+    // Barrel Pitch (W / S or ArrowUp / ArrowDown when Shift isn't held for Z driving)
+    const pitchInput = shiftHeld
+      ? 0
+      : (this.keysPressed.has('KeyW') || this.keysPressed.has('ArrowUp') ? 1 : 0) -
+        (this.keysPressed.has('KeyS') || this.keysPressed.has('ArrowDown') ? 1 : 0);
     if (pitchInput !== 0) {
       tank.barrelPitchRad = Math.max(
         0.08,
@@ -1834,12 +1923,15 @@ export class BattlefieldController {
       moved = true;
     }
 
-    // Turret Yaw (Q / E)
+    // Full 360° Turret Yaw (Q / E)
     const yawInput =
       (this.keysPressed.has('KeyE') ? 1 : 0) -
       (this.keysPressed.has('KeyQ') ? 1 : 0);
     if (yawInput !== 0) {
-      tank.turretYawRad += yawInput * dt * 1.35;
+      let nextYaw = tank.turretYawRad + yawInput * dt * 1.45;
+      while (nextYaw > Math.PI) nextYaw -= Math.PI * 2;
+      while (nextYaw < -Math.PI) nextYaw += Math.PI * 2;
+      tank.turretYawRad = nextYaw;
       moved = true;
     }
 
@@ -1982,9 +2074,9 @@ export class BattlefieldController {
 
       // Check out-of-bounds
       if (
-        Math.abs(proj.position.x) > this.level.width * 0.6 ||
-        Math.abs(proj.position.z) > this.level.depth * 0.6 ||
-        proj.position.y < -25
+        Math.abs(proj.position.x) > this.level.width * 0.62 ||
+        Math.abs(proj.position.z) > this.level.depth * 0.62 ||
+        proj.position.y < -42
       ) {
         mesh?.dispose();
         this.projectileMeshes.delete(proj.id);
@@ -2203,9 +2295,15 @@ export class BattlefieldController {
         if (directHit) this.directHits++;
         if (rig) rig.hitFlashTimer = 0.16;
 
-        // Knockback along X slightly
-        const pushDir = t.x >= pos.x ? 1 : -1;
-        t.x = Math.max(-this.level.width * 0.45, Math.min(this.level.width * 0.45, t.x + pushDir * (directHit ? 1.4 : 0.7)));
+        // Radial 3D knockback away from explosion center
+        const kdx = t.x - pos.x;
+        const kdz = t.z - pos.z;
+        const kDist = Math.hypot(kdx, kdz);
+        const pushMag = directHit ? 1.5 : 0.75;
+        const dirX = kDist > 0.05 ? kdx / kDist : t.x >= pos.x ? 1 : -1;
+        const dirZ = kDist > 0.05 ? kdz / kDist : 0;
+        t.x = Math.max(-this.level.width * 0.46, Math.min(this.level.width * 0.46, t.x + dirX * pushMag));
+        t.z = Math.max(-this.level.depth * 0.46, Math.min(this.level.depth * 0.46, t.z + dirZ * pushMag));
         t.y = sampleHeightFromGrid(this.heights, this.level, t.x, t.z);
 
         if (t.hp <= 0 || t.y < this.level.waterLevel - 1.2) {
@@ -2396,21 +2494,33 @@ export class BattlefieldController {
 
   private updateTitleCamera(dt: number) {
     if (!this.camera) return;
-    const t = this.elapsedTime * 0.22;
+    const t = this.elapsedTime * 0.19;
     let desiredPos: Vector3;
     let desiredTarget: Vector3;
+    const hero = this.tanks[0];
     if (this.level.oceanSide === 'left') {
       // Frame the dominant open ocean on the left alongside the vanguard tanks on the sandy shore
-      const focusX = -6 + Math.sin(t) * 14;
-      desiredPos = new Vector3(focusX - 28, 16.5 + Math.cos(t * 0.8) * 2.2, -46);
-      desiredTarget = new Vector3(focusX + 16, 2.2, 1);
+      const focusX = 4 + Math.sin(t) * 16;
+      desiredPos = new Vector3(focusX - 36, Math.max(18, (hero?.y ?? 2) + 18 + Math.cos(t * 0.8) * 2.5), -56 + Math.sin(t * 0.5) * 14);
+      desiredTarget = new Vector3(focusX + 18, (hero?.y ?? 2) + 2.5, 4);
     } else {
-      // Frame the hero tanks and bunkers across the valley right on initial load
-      const focusX = -26 + Math.sin(t) * 24;
-      desiredPos = new Vector3(focusX - 18, 13.5 + Math.cos(t * 0.8) * 2.5, -34);
-      desiredTarget = new Vector3(focusX + 18, 2.8, 0);
+      // Wide sweeping 360° scenic showcase framing multi-level topography & staggered squads
+      const orbitRadius = Math.max(66, this.level.width * 0.25);
+      const sweepYaw = -0.35 + Math.sin(t * 0.7) * 0.85;
+      const focusX = Math.sin(t * 0.6) * 24;
+      const focusZ = Math.cos(t * 0.45) * 14;
+      const groundY = sampleHeightFromGrid(this.heights, this.level, focusX, focusZ);
+      const camX = focusX - Math.sin(sweepYaw) * orbitRadius;
+      const camZ = focusZ - Math.cos(sweepYaw) * orbitRadius;
+      const camGroundY = sampleHeightFromGrid(this.heights, this.level, camX, camZ);
+      desiredPos = new Vector3(
+        camX,
+        Math.max(groundY + 26 + Math.cos(t * 0.8) * 3.5, camGroundY + 10, this.level.waterLevel + 12),
+        camZ
+      );
+      desiredTarget = new Vector3(focusX, groundY + 3.5, focusZ);
     }
-    const damp = 1 - Math.exp(-3.2 * dt);
+    const damp = 1 - Math.exp(-3.0 * dt);
     this.camPos = Vector3.Lerp(this.camPos, desiredPos, damp);
     this.camTarget = Vector3.Lerp(this.camTarget, desiredTarget, damp);
     this.camera.position.copyFrom(this.camPos);
@@ -2419,10 +2529,11 @@ export class BattlefieldController {
 
   private updateGameplayCamera(dt: number) {
     if (!this.camera) return;
+    const sampleH = (x: number, z: number) => sampleHeightFromGrid(this.heights, this.level, x, z);
 
     if (this.freeCameraActive) {
       const speed =
-        (this.keysPressed.has('ShiftLeft') || this.keysPressed.has('ShiftRight') ? 55 : 24) * dt;
+        (this.keysPressed.has('ShiftLeft') || this.keysPressed.has('ShiftRight') ? 65 : 28) * dt;
       const forwardX = Math.sin(this.freeCamYaw);
       const forwardZ = Math.cos(this.freeCamYaw);
       const rightX = Math.cos(this.freeCamYaw);
@@ -2451,9 +2562,9 @@ export class BattlefieldController {
         this.camPos.y -= speed;
       }
 
-      this.camPos.y = Math.max(this.level.waterLevel + 1.2, Math.min(140, this.camPos.y));
-      this.camPos.x = Math.max(-140, Math.min(140, this.camPos.x));
-      this.camPos.z = Math.max(-120, Math.min(120, this.camPos.z));
+      this.camPos.y = Math.max(this.level.waterLevel + 1.4, Math.min(180, this.camPos.y));
+      this.camPos.x = Math.max(-this.level.width * 0.58, Math.min(this.level.width * 0.58, this.camPos.x));
+      this.camPos.z = Math.max(-this.level.depth * 0.58, Math.min(this.level.depth * 0.58, this.camPos.z));
 
       const dirX = Math.sin(this.freeCamYaw) * Math.cos(this.freeCamPitch);
       const dirY = -Math.sin(this.freeCamPitch);
@@ -2466,67 +2577,60 @@ export class BattlefieldController {
 
       this.camera.position.copyFrom(this.camPos);
       this.camera.setTarget(this.camTarget);
+      this.terrainVisibility.update({
+        dt,
+        cameraPos: this.camera.position,
+        tanks: this.tanks,
+        activeTankId: this.activeTankId,
+        sampleHeight: sampleH,
+        terrainMat: this.terrainMat,
+      });
       return;
     }
 
+    // Keyboard camera panning via I/J/K/L across the 3D battlefield
+    const panRight =
+      (this.keysPressed.has('KeyL') ? 1 : 0) -
+      (this.keysPressed.has('KeyJ') ? 1 : 0);
+    const panForward =
+      (this.keysPressed.has('KeyI') ? 1 : 0) -
+      (this.keysPressed.has('KeyK') ? 1 : 0);
+    this.cameraController.panByAxes(panRight, panForward, dt, this.level);
+
     const active = this.getActiveTank();
+    const { position, target, fov } = this.cameraController.update({
+      dt,
+      cameraMode: this.cameraMode,
+      trackProjectile: this.trackProjectile,
+      activeTank: active,
+      activeProjectiles: this.activeProjectiles,
+      airstrike: this.airstrike,
+      impactFocusPoint: this.impactFocusPoint,
+      level: this.level,
+      sampleHeight: sampleH,
+      shakeTrauma: this.shakeTrauma,
+    });
 
-    let desiredPos = new Vector3(0, 34, -84);
-    let desiredTarget = new Vector3(0, 4, 0);
+    this.camPos.copyFrom(position);
+    this.camTarget.copyFrom(target);
+    this.camera.position.copyFrom(position);
+    this.camera.setTarget(target);
+    this.camera.fov = fov;
 
-    const trackTargetProj =
-      this.trackProjectile &&
-      (this.cameraMode === 'dynamic' || this.cameraMode === 'chase') &&
-      this.activeProjectiles.length > 0;
-
-    if (trackTargetProj) {
-      const lead = this.activeProjectiles[0];
-      desiredPos = new Vector3(lead.position.x - 10, Math.max(8, lead.position.y + 8), lead.position.z - 26);
-      desiredTarget = new Vector3(lead.position.x, lead.position.y, lead.position.z);
-    } else if (this.airstrike.active && this.cameraMode !== 'longshot') {
-      desiredPos = new Vector3(this.airstrike.targetX, 28, -56);
-      desiredTarget = new Vector3(this.airstrike.targetX, 8, this.airstrike.targetZ);
-    } else if (this.impactFocusPoint && this.cameraMode === 'dynamic') {
-      desiredPos = new Vector3(this.impactFocusPoint.x, this.impactFocusPoint.y + 14, -36);
-      desiredTarget = this.impactFocusPoint.clone();
-    } else if (this.cameraMode === 'longshot' || !active) {
-      desiredPos = new Vector3(0 + this.userOrbitOffset.x, 36 + this.userOrbitOffset.y, -92 + this.userOrbitOffset.z);
-      desiredTarget = new Vector3(this.userOrbitOffset.x * 0.6, 3.5, 0);
-    } else if (this.cameraMode === 'chase') {
-      const yaw = active.headingRad + active.turretYawRad;
-      const behindX = -Math.cos(yaw) * 14;
-      const behindZ = -Math.sin(yaw) * 14;
-      desiredPos = new Vector3(
-        active.x + behindX + this.userOrbitOffset.x * 0.4,
-        active.y + 6.5 + this.userOrbitOffset.y * 0.3,
-        active.z + behindZ - 6
-      );
-      desiredTarget = new Vector3(
-        active.x + Math.cos(yaw) * 18,
-        active.y + 2.5,
-        active.z + Math.sin(yaw) * 18
-      );
-    } else {
-      // Dynamic cam: frames active tank cleanly in open upper-center-left playfield above HUD console
-      const dir = active.team === 'player' ? 1 : -1;
-      desiredPos = new Vector3(
-        active.x - dir * 18 + this.userOrbitOffset.x * 0.5,
-        active.y + 11.5 + this.userOrbitOffset.y * 0.4,
-        active.z - 33 + this.userOrbitOffset.z * 0.4
-      );
-      desiredTarget = new Vector3(active.x + dir * 14, active.y + 1.2, active.z);
+    const dp = this.pipelineHandles.defaultPipeline;
+    if (dp && dp.depthOfFieldEnabled && dp.depthOfField) {
+      dp.depthOfField.focusDistance = Math.max(8000, Vector3.Distance(position, target) * 1000);
     }
 
-    const damp = 1 - Math.exp(-5.5 * dt);
-    this.camPos = Vector3.Lerp(this.camPos, desiredPos, damp);
-    this.camTarget = Vector3.Lerp(this.camTarget, desiredTarget, damp);
-
-    const shake = this.shakeTrauma * this.shakeTrauma * 1.4;
-    const sx = shake > 0.001 ? (Math.random() - 0.5) * shake : 0;
-    const sy = shake > 0.001 ? (Math.random() - 0.5) * shake : 0;
-
-    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
-    this.camera.setTarget(this.camTarget);
+    // Update terrain occlusion visibility cutaway along sightlines to all alive tanks
+    this.terrainVisibility.update({
+      dt,
+      cameraPos: this.camera.position,
+      tanks: this.tanks,
+      activeTankId: this.activeTankId,
+      sampleHeight: sampleH,
+      terrainMat: this.terrainMat,
+    });
   }
 
   private setBanner(msg: string) {
@@ -2648,8 +2752,15 @@ export class BattlefieldController {
     this.isDragging = false;
   };
 
+  private onContextMenu = (e: MouseEvent) => {
+    if (this.phase === 'playing') {
+      e.preventDefault();
+    }
+  };
+
   private onPointerDown = (e: PointerEvent) => {
     this.isDragging = true;
+    this.dragMode = e.button === 2 || e.button === 1 || e.shiftKey ? 'pan' : 'orbit';
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
   };
@@ -2667,8 +2778,11 @@ export class BattlefieldController {
       return;
     }
 
-    this.userOrbitOffset.x = Math.max(-45, Math.min(45, this.userOrbitOffset.x - dx * 0.12));
-    this.userOrbitOffset.y = Math.max(-10, Math.min(24, this.userOrbitOffset.y + dy * 0.08));
+    if (this.dragMode === 'pan' || e.shiftKey) {
+      this.cameraController.panByScreenDelta(dx, dy, this.level);
+    } else {
+      this.cameraController.orbitBy(dx, dy);
+    }
   };
 
   private onPointerUp = () => {
@@ -2677,13 +2791,14 @@ export class BattlefieldController {
 
   private onWheel = (e: WheelEvent) => {
     if (this.phase !== 'playing') return;
-    this.userOrbitOffset.z = Math.max(-28, Math.min(28, this.userOrbitOffset.z - e.deltaY * 0.03));
+    this.cameraController.zoomBy(e.deltaY);
   };
 
   private attachInputListeners() {
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onBlur);
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
@@ -2700,6 +2815,7 @@ export class BattlefieldController {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onBlur);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     window.removeEventListener('pointermove', this.onPointerMove);
     window.removeEventListener('pointerup', this.onPointerUp);

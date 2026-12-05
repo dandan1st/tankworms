@@ -62,7 +62,7 @@ export function TitleOverlay({
                 Iron Trajectory
               </h1>
               <p className="text-xs md:text-sm text-stone-300 mt-1.5 tracking-wide">
-                2.5D Ballistic Artillery · Destructible Terrain · Dynamic Weather
+                3D Multi-Level Ballistic Artillery · Destructible Terrain · Dynamic Weather
               </p>
             </div>
           </div>
@@ -111,7 +111,7 @@ export function TitleOverlay({
 
       {/* Bottom Theater Selector & Single-line Controls Hint */}
       <div className="relative z-10 flex flex-col gap-4">
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 pointer-events-auto max-w-6xl">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pointer-events-auto max-w-6xl">
           {levels.map((lvl, idx) => {
             const selected = lvl.id === selectedLevelId;
             return (
@@ -154,7 +154,7 @@ export function TitleOverlay({
         </div>
 
         <div className="text-xs text-stone-300/90 hud-text-shadow font-mono-telemetry">
-          A/D Drive · W/S Barrel Pitch · Q/E Turret Yaw · 1-5 Switch Ammo · Space Fire · C Camera · Esc Pause
+          A/D & R/F Drive 3D · Drag Orbit 360° · Right-Drag/IJKL Pan · Wheel Zoom · W/S Pitch · Q/E Turret · 1-5 Ammo · Space Fire
         </div>
       </div>
     </div>

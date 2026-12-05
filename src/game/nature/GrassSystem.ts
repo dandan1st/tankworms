@@ -1,14 +1,14 @@
 import {
-  Matrix,
   Mesh,
-  Quaternion,
   Scene,
-  Vector3,
-  VertexData,
 } from '@babylonjs/core';
 import type { LevelConfig } from '../types';
 import type { WorldConfig } from '../world/WorldConfig';
 import type { WindSample } from '../weather/WindSystem';
+import {
+  buildGrassLod1ClumpMesh,
+  buildHeroGrassClumpMesh,
+} from './HeroGrassBuilder';
 import type { NatureMaterials, SeasonalNaturePalette } from './NatureMaterials';
 
 export interface GrassPlacement {
@@ -22,11 +22,6 @@ export interface GrassPlacement {
   phase: number;
   tint: number;
   active: boolean;
-}
-
-function seededRandom(seed: number, index: number): number {
-  const x = Math.sin(seed * 12.9898 + index * 78.233) * 43758.5453;
-  return x - Math.floor(x);
 }
 
 /**
@@ -49,121 +44,20 @@ export function computeGrassLodFactor(
   return Math.max(0.22, 1 - t * 0.72);
 }
 
-/**
- * Builds a lush 11-blade curved 3-segment grass clump (~55 triangles) with arched
- * blade profiles, varied widths/heights, outward-blended normals, and root-to-tip
- * vertex-color shading so ThinInstances integrate seamlessly into the terrain.
- */
-function buildGrassClumpMesh(scene: Scene, materials: NatureMaterials): Mesh {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const colors: number[] = [];
-  const indices: number[] = [];
-
-  const bladeCount = 11;
-  let vertOffset = 0;
-
-  for (let b = 0; b < bladeCount; b++) {
-    const r = seededRandom(77, b * 17 + 1);
-    const r2 = seededRandom(93, b * 19 + 5);
-    const angle = (b / bladeCount) * Math.PI * 2 + (r - 0.5) * 0.48;
-    const radialOffset = b < 2 ? 0.04 + r * 0.05 : 0.12 + r * 0.16;
-    const ox = Math.cos(angle) * radialOffset;
-    const oz = Math.sin(angle) * radialOffset;
-
-    const bladeW = 0.065 + r2 * 0.045;
-    const bladeH = (b < 3 ? 0.68 : 0.48) + r * 0.42;
-    const lean = 0.22 + r2 * 0.26;
-    const curveDrop = 0.06 + r * 0.07;
-
-    const dx = -Math.sin(angle) * bladeW;
-    const dz = Math.cos(angle) * bladeW;
-    const lx = Math.cos(angle) * lean;
-    const lz = Math.sin(angle) * lean;
-
-    // 4 vertical stations: root (0), lower-mid (0.36), upper-mid (0.72), tip (1.0)
-    const p0x = ox - dx;
-    const p0z = oz - dz;
-    const p1x = ox + dx;
-    const p1z = oz + dz;
-
-    const m1x = ox + lx * 0.16;
-    const m1z = oz + lz * 0.16;
-    const m1y = bladeH * 0.36;
-    const w1 = 0.84;
-
-    const m2x = ox + lx * 0.54;
-    const m2z = oz + lz * 0.54;
-    const m2y = bladeH * 0.72 - curveDrop * 0.35;
-    const w2 = 0.48;
-
-    const tipX = ox + lx;
-    const tipZ = oz + lz;
-    const tipY = bladeH - curveDrop;
-
-    positions.push(
-      p0x, 0, p0z,
-      p1x, 0, p1z,
-      m1x - dx * w1, m1y, m1z - dz * w1,
-      m1x + dx * w1, m1y, m1z + dz * w1,
-      m2x - dx * w2, m2y, m2z - dz * w2,
-      m2x + dx * w2, m2y, m2z + dz * w2,
-      tipX, tipY, tipZ
-    );
-
-    // Outward-tilted smooth normals for natural backlit rim & skylight catch
-    const nxBase = Math.cos(angle) * 0.32;
-    const nzBase = Math.sin(angle) * 0.32;
-    const nLen0 = Math.hypot(nxBase, 0.94, nzBase);
-    const nLenTip = Math.hypot(nxBase * 1.4, 0.85, nzBase * 1.4);
-
-    for (let k = 0; k < 4; k++) {
-      normals.push(nxBase / nLen0, 0.94 / nLen0, nzBase / nLen0);
-    }
-    for (let k = 0; k < 3; k++) {
-      normals.push((nxBase * 1.4) / nLenTip, 0.85 / nLenTip, (nzBase * 1.4) / nLenTip);
-    }
-
-    // Root ambient occlusion -> vibrant sunlit upper blade
-    colors.push(
-      0.42, 0.45, 0.4, 1,
-      0.42, 0.45, 0.4, 1,
-      0.66, 0.7, 0.62, 1,
-      0.66, 0.7, 0.62, 1,
-      0.88, 0.91, 0.84, 1,
-      0.88, 0.91, 0.84, 1,
-      1.0, 1.0, 0.95, 1
-    );
-
-    indices.push(
-      vertOffset + 0, vertOffset + 1, vertOffset + 2,
-      vertOffset + 1, vertOffset + 3, vertOffset + 2,
-      vertOffset + 2, vertOffset + 3, vertOffset + 4,
-      vertOffset + 3, vertOffset + 5, vertOffset + 4,
-      vertOffset + 4, vertOffset + 5, vertOffset + 6
-    );
-    vertOffset += 7;
-  }
-
-  const vd = new VertexData();
-  vd.positions = positions;
-  vd.normals = normals;
-  vd.colors = colors;
-  vd.indices = indices;
-
-  const mesh = new Mesh('procedural-grass-clump', scene);
-  vd.applyToMesh(mesh, false);
-  mesh.material = materials.grassMat;
-  mesh.isPickable = false;
-  mesh.receiveShadows = true;
-  return mesh;
+interface ClumpBatch {
+  mesh: Mesh;
+  indices: number[];
+  matrixBuffer: Float32Array;
+  colorBuffer: Float32Array;
+  lastCount: number;
 }
 
 export class GrassSystem {
-  private mesh: Mesh;
+  private heroBatches: ClumpBatch[] = [];
+  private lod1Batch: ClumpBatch;
   private placements: GrassPlacement[] = [];
-  private matrixBuffer: Float32Array;
-  private colorBuffer: Float32Array;
+  private cosRotY: Float32Array;
+  private sinRotY: Float32Array;
   private swayAccum = 0;
   private heightScaleMultiplier = 1.0;
   private qualityTier: WorldConfig['qualityTier'];
@@ -172,15 +66,12 @@ export class GrassSystem {
   private lastCamZ = Number.NaN;
   private lastHeightScale = 1.0;
   private matrixDirty = true;
-
-  private readonly scaleScratch = new Vector3();
-  private readonly posScratch = new Vector3();
-  private readonly rotScratch = new Quaternion();
-  private readonly matScratch = new Matrix();
+  private boundsDirty = true;
+  private lastPalette: SeasonalNaturePalette | null = null;
 
   constructor(
     scene: Scene,
-    _level: LevelConfig,
+    level: LevelConfig,
     config: WorldConfig,
     materials: NatureMaterials,
     placements: GrassPlacement[]
@@ -188,19 +79,46 @@ export class GrassSystem {
     this.qualityTier = config.qualityTier;
     this.lodDistanceScale = config.lodDistanceScale ?? 1.0;
     this.placements = placements;
-    this.mesh = buildGrassClumpMesh(scene, materials);
 
     const count = Math.max(1, placements.length);
-    this.matrixBuffer = new Float32Array(count * 16);
-    this.colorBuffer = new Float32Array(count * 4);
+    this.cosRotY = new Float32Array(count);
+    this.sinRotY = new Float32Array(count);
+    for (let i = 0; i < placements.length; i++) {
+      this.cosRotY[i] = Math.cos(placements[i].rotY);
+      this.sinRotY[i] = Math.sin(placements[i].rotY);
+    }
+
+    // 3 seeded asymmetric multi-part Hero LOD0 variants for close/hero distances
+    const heroCap = Math.max(64, Math.min(count, 1600));
+    for (let v = 0; v < 3; v++) {
+      const { mesh } = buildHeroGrassClumpMesh(scene, materials, v, level.seed + 77);
+      mesh.alwaysSelectAsActiveMesh = true;
+      this.heroBatches.push({
+        mesh,
+        indices: [],
+        matrixBuffer: new Float32Array(heroCap * 16),
+        colorBuffer: new Float32Array(heroCap * 4),
+        lastCount: -1,
+      });
+      if (placements.length === 0) mesh.setEnabled(false);
+    }
+
+    // Matching V-keeled LOD1 meadow sward mesh for full-battlefield coverage
+    const lod1Mesh = buildGrassLod1ClumpMesh(scene, materials, level.seed + 77);
+    lod1Mesh.alwaysSelectAsActiveMesh = true;
+    this.lod1Batch = {
+      mesh: lod1Mesh,
+      indices: [],
+      matrixBuffer: new Float32Array(count * 16),
+      colorBuffer: new Float32Array(count * 4),
+      lastCount: -1,
+    };
 
     if (placements.length === 0) {
-      this.mesh.setEnabled(false);
+      lod1Mesh.setEnabled(false);
     } else {
-      this.writeAllMatrices(0, 0, 1000, 1000, 0);
-      this.mesh.thinInstanceSetBuffer('matrix', this.matrixBuffer, 16, false);
-      this.mesh.thinInstanceSetBuffer('color', this.colorBuffer, 4, true);
-      this.mesh.thinInstanceRefreshBoundingInfo(false);
+      this.writeAllMatrices(0, 0, 0, 0, 1000, true);
+      this.flushThinBuffers(true);
     }
   }
 
@@ -212,18 +130,114 @@ export class GrassSystem {
     return count;
   }
 
+  public getHeroMeshCount(): number {
+    return this.heroBatches.length;
+  }
+
   public updatePaletteColors(palette: SeasonalNaturePalette): void {
+    this.lastPalette = palette;
     if (this.placements.length === 0) return;
-    for (let i = 0; i < this.placements.length; i++) {
-      const p = this.placements[i];
-      const v = 0.82 + p.tint * 0.34;
-      const o = i * 4;
-      this.colorBuffer[o] = Math.min(1, palette.grassTip[0] * v);
-      this.colorBuffer[o + 1] = Math.min(1, palette.grassTip[1] * v);
-      this.colorBuffer[o + 2] = Math.min(1, palette.grassTip[2] * v);
-      this.colorBuffer[o + 3] = 1;
+    this.writeAllColors();
+    this.flushColorBuffers();
+  }
+
+  private writeInstanceColor(buf: Float32Array, outIdx: number, p: GrassPlacement): void {
+    // grassMat.albedoColor is neutral (1,1,1), so thinInstance color carries the full sunlit meadow palette
+    const tip = this.lastPalette?.grassTip ?? [0.34, 0.58, 0.24];
+    const base = this.lastPalette?.grassBase ?? [0.17, 0.34, 0.15];
+    const t = p.tint;
+    // Blend lush mid-meadow tones with sunlit warm olive/gold highlights
+    const mixR = base[0] * 0.35 + tip[0] * 0.95;
+    const mixG = base[1] * 0.35 + tip[1] * 0.95;
+    const mixB = base[2] * 0.35 + tip[2] * 0.95;
+    const warmShift = (t - 0.5) * 0.16;
+    const lum = 0.88 + t * 0.3;
+    const o = outIdx * 4;
+    buf[o] = Math.min(1, Math.max(0.08, mixR * (lum + warmShift)));
+    buf[o + 1] = Math.min(1, Math.max(0.1, mixG * (lum + 0.05)));
+    buf[o + 2] = Math.min(1, Math.max(0.06, mixB * (lum - warmShift * 0.5)));
+    buf[o + 3] = 1;
+  }
+
+  private writeAllColors(): void {
+    for (const batch of this.heroBatches) {
+      for (let k = 0; k < batch.indices.length; k++) {
+        this.writeInstanceColor(batch.colorBuffer, k, this.placements[batch.indices[k]]);
+      }
     }
-    this.mesh.thinInstanceSetBuffer('color', this.colorBuffer, 4, true);
+    for (let k = 0; k < this.lod1Batch.indices.length; k++) {
+      this.writeInstanceColor(this.lod1Batch.colorBuffer, k, this.placements[this.lod1Batch.indices[k]]);
+    }
+  }
+
+  private flushThinBuffers(colorChanged: boolean): void {
+    for (const batch of this.heroBatches) {
+      const n = batch.indices.length;
+      if (n === 0) {
+        batch.mesh.setEnabled(false);
+        batch.lastCount = 0;
+      } else {
+        batch.mesh.setEnabled(true);
+        if (this.boundsDirty || batch.lastCount !== n) {
+          batch.mesh.thinInstanceSetBuffer('matrix', batch.matrixBuffer.subarray(0, n * 16), 16, false);
+          batch.mesh.thinInstanceSetBuffer('color', batch.colorBuffer.subarray(0, n * 4), 4, false);
+          batch.mesh.thinInstanceRefreshBoundingInfo(false);
+          batch.lastCount = n;
+        } else {
+          batch.mesh.thinInstanceBufferUpdated('matrix');
+          if (colorChanged) {
+            batch.mesh.thinInstanceBufferUpdated('color');
+          }
+        }
+      }
+    }
+    const lod1N = this.lod1Batch.indices.length;
+    if (lod1N === 0) {
+      this.lod1Batch.mesh.setEnabled(false);
+      this.lod1Batch.lastCount = 0;
+    } else {
+      this.lod1Batch.mesh.setEnabled(true);
+      if (this.boundsDirty || this.lod1Batch.lastCount !== lod1N) {
+        this.lod1Batch.mesh.thinInstanceSetBuffer(
+          'matrix',
+          this.lod1Batch.matrixBuffer.subarray(0, lod1N * 16),
+          16,
+          false
+        );
+        this.lod1Batch.mesh.thinInstanceSetBuffer(
+          'color',
+          this.lod1Batch.colorBuffer.subarray(0, lod1N * 4),
+          4,
+          false
+        );
+        this.lod1Batch.mesh.thinInstanceRefreshBoundingInfo(false);
+        this.lod1Batch.lastCount = lod1N;
+      } else {
+        this.lod1Batch.mesh.thinInstanceBufferUpdated('matrix');
+        if (colorChanged) {
+          this.lod1Batch.mesh.thinInstanceBufferUpdated('color');
+        }
+      }
+    }
+    this.boundsDirty = false;
+  }
+
+  private flushColorBuffers(): void {
+    for (const batch of this.heroBatches) {
+      const n = batch.indices.length;
+      if (n > 0) {
+        batch.mesh.thinInstanceSetBuffer('color', batch.colorBuffer.subarray(0, n * 4), 4, false);
+      }
+    }
+    const lod1N = this.lod1Batch.indices.length;
+    if (lod1N > 0) {
+      this.lod1Batch.mesh.thinInstanceSetBuffer(
+        'color',
+        this.lod1Batch.colorBuffer.subarray(0, lod1N * 4),
+        4,
+        false
+      );
+    }
   }
 
   public carveRadius(
@@ -250,14 +264,16 @@ export class GrassSystem {
     }
     if (changed) {
       this.matrixDirty = true;
+      this.boundsDirty = true;
       this.writeAllMatrices(
         0,
         0,
         0,
         Number.isFinite(this.lastCamX) ? this.lastCamX : 0,
-        Number.isFinite(this.lastCamZ) ? this.lastCamZ : 1000
+        Number.isFinite(this.lastCamZ) ? this.lastCamZ : 1000,
+        true
       );
-      this.mesh.thinInstanceBufferUpdated('matrix');
+      this.flushThinBuffers(true);
       this.matrixDirty = false;
     }
   }
@@ -274,37 +290,37 @@ export class GrassSystem {
 
     const minInterval =
       this.qualityTier === 'low'
-        ? 0.26
+        ? 0.24
         : this.qualityTier === 'medium'
           ? 0.14
           : this.qualityTier === 'high'
-            ? 0.065
-            : 0.045;
+            ? 0.08
+            : 0.055;
     this.swayAccum += dt;
     if (!this.matrixDirty && this.swayAccum < minInterval) return;
     this.swayAccum = 0;
 
-    // Skip full ThinInstance matrix buffer rewrite when wind is weak and camera hasn't moved noticeably
     const camMovedSq = Number.isFinite(this.lastCamX)
       ? (camX - this.lastCamX) * (camX - this.lastCamX) +
         (camZ - this.lastCamZ) * (camZ - this.lastCamZ)
       : Number.POSITIVE_INFINITY;
     if (
       !this.matrixDirty &&
-      wind.speed < 2.2 &&
+      wind.speed < 1.5 &&
       camMovedSq < 3.24 &&
       Math.abs(heightScaleMultiplier - this.lastHeightScale) < 0.02
     ) {
       return;
     }
 
+    const needColorRefresh = this.matrixDirty || this.boundsDirty || camMovedSq > 0.25;
     this.lastCamX = camX;
     this.lastCamZ = camZ;
     this.lastHeightScale = heightScaleMultiplier;
     this.matrixDirty = false;
 
-    this.writeAllMatrices(wind.x, wind.z, wind.elapsedSeconds, camX, camZ);
-    this.mesh.thinInstanceBufferUpdated('matrix');
+    this.writeAllMatrices(wind.x, wind.z, wind.elapsedSeconds, camX, camZ, needColorRefresh);
+    this.flushThinBuffers(needColorRefresh);
   }
 
   private writeAllMatrices(
@@ -312,65 +328,132 @@ export class GrassSystem {
     windZ: number,
     time: number,
     camX: number,
-    camZ: number
+    camZ: number,
+    updateColors = true
   ): void {
+    // Cover the full battlefield valley & distant hills across all quality tiers
     const baseFar =
       this.qualityTier === 'low'
-        ? 78
+        ? 210
         : this.qualityTier === 'medium'
-          ? 106
+          ? 260
           : this.qualityTier === 'ultra'
-            ? 175
-            : 140;
+            ? 360
+            : 310;
     const farDist = baseFar * this.lodDistanceScale;
     const farDistSq = farDist * farDist;
-    const midDist = farDist * 0.54;
+    const midDist = farDist * 0.72;
     const midDistSq = midDist * midDist;
-    const nearDistSq = 68 * 68 * this.lodDistanceScale * this.lodDistanceScale;
+
+    const heroRadius =
+      this.qualityTier === 'low'
+        ? 18
+        : this.qualityTier === 'medium'
+          ? 26
+          : this.qualityTier === 'ultra'
+            ? 40
+            : 34;
+    const heroDistSq = (heroRadius * this.lodDistanceScale) ** 2;
+    const nearDistSq = 72 * 72 * this.lodDistanceScale * this.lodDistanceScale;
+
+    const maxHeroTotal =
+      this.qualityTier === 'low' ? 220 : this.qualityTier === 'medium' ? 520 : this.qualityTier === 'ultra' ? 1400 : 960;
+    let heroAssigned = 0;
+
+    for (const b of this.heroBatches) b.indices.length = 0;
+    this.lod1Batch.indices.length = 0;
+
     const windSpeed = Math.hypot(windX, windZ);
-    const windBend = Math.min(0.45, windSpeed * 0.03);
+    const invWind = windSpeed > 0.001 ? 1 / windSpeed : 0;
+    const wDirX = windSpeed > 0.001 ? windX * invWind : 1;
+    const wDirZ = windSpeed > 0.001 ? windZ * invWind : 0.3;
+    const steadyLean = Math.min(0.32, windSpeed * 0.025);
+
+    const isInit = camZ === 1000;
 
     for (let i = 0; i < this.placements.length; i++) {
       const p = this.placements[i];
-      if (!p.active) {
-        this.scaleScratch.set(0, 0, 0);
-        this.posScratch.set(p.x, p.y - 10, p.z);
-        this.rotScratch.set(0, 0, 0, 1);
-        Matrix.ComposeToRef(this.scaleScratch, this.rotScratch, this.posScratch, this.matScratch);
-        this.matScratch.copyToArray(this.matrixBuffer, i * 16);
-        continue;
-      }
+      if (!p.active) continue;
 
       const dx = p.x - camX;
       const dz = p.z - camZ;
       const distSq = dx * dx + dz * dz;
 
-      const lodFactor =
-        camZ === 1000 ? 1 : computeGrassLodFactor(distSq, midDistSq, farDistSq, i);
+      const lodFactor = isInit ? 1 : computeGrassLodFactor(distSq, midDistSq, farDistSq, i);
+      if (lodFactor <= 0.001) continue;
 
-      if (lodFactor <= 0.001) {
-        this.scaleScratch.set(0, 0, 0);
-        this.posScratch.set(p.x, p.y, p.z);
-        this.rotScratch.set(0, 0, 0, 1);
-        Matrix.ComposeToRef(this.scaleScratch, this.rotScratch, this.posScratch, this.matScratch);
-        this.matScratch.copyToArray(this.matrixBuffer, i * 16);
-        continue;
+      const swayAmp = distSq < nearDistSq ? 0.095 + windSpeed * 0.014 : 0.04;
+      const gust = Math.sin(time * (2.2 + windSpeed * 0.14) + p.phase + p.x * 0.085) * swayAmp;
+      const shearX = (wDirX * steadyLean + gust) * p.scaleY;
+      const shearZ = (wDirZ * steadyLean + gust * 0.45) * p.scaleY;
+
+      const useHero = distSq <= heroDistSq && heroAssigned < maxHeroTotal;
+      const lod1Sx = p.scaleX * (0.86 + 0.14 * lodFactor);
+      const lod1Sy = p.scaleY * this.heightScaleMultiplier * lodFactor;
+      const lod1Sz = p.scaleZ * (0.86 + 0.14 * lodFactor);
+
+      const c = this.cosRotY[i];
+      const s = this.sinRotY[i];
+
+      if (useHero) {
+        // Hero LOD0 renders at true 1:1 botanical proportions (~1cm blade width, 0.18-0.34m height)
+        const heroSx = Math.max(0.95, Math.min(1.35, p.scaleX * 0.95)) * (0.9 + 0.1 * lodFactor);
+        const heroSy = lod1Sy * 1.04;
+        const heroSz = Math.max(0.95, Math.min(1.35, p.scaleZ * 0.95)) * (0.9 + 0.1 * lodFactor);
+        const batch = this.heroBatches[i % this.heroBatches.length];
+        const outIdx = batch.indices.length;
+        const mOff = outIdx * 16;
+        if (mOff + 16 <= batch.matrixBuffer.length) {
+          batch.indices.push(i);
+          const buf = batch.matrixBuffer;
+          buf[mOff] = heroSx * c;
+          buf[mOff + 1] = 0;
+          buf[mOff + 2] = -heroSx * s;
+          buf[mOff + 3] = 0;
+          buf[mOff + 4] = shearX;
+          buf[mOff + 5] = heroSy;
+          buf[mOff + 6] = shearZ;
+          buf[mOff + 7] = 0;
+          buf[mOff + 8] = heroSz * s;
+          buf[mOff + 9] = 0;
+          buf[mOff + 10] = heroSz * c;
+          buf[mOff + 11] = 0;
+          buf[mOff + 12] = p.x;
+          buf[mOff + 13] = p.y - 0.025;
+          buf[mOff + 14] = p.z;
+          buf[mOff + 15] = 1;
+          if (updateColors) {
+            this.writeInstanceColor(batch.colorBuffer, outIdx, p);
+          }
+          heroAssigned++;
+        }
       }
 
-      const swayAmp = distSq < nearDistSq ? 0.09 + windSpeed * 0.013 : 0.035;
-      const gustWave = Math.sin(time * (2.3 + windSpeed * 0.15) + p.phase + p.x * 0.09) * swayAmp;
-      const tiltZ = -(windBend * 0.78 + gustWave);
-      const tiltX = windZ * 0.016 + Math.cos(time * 1.9 + p.phase) * swayAmp * 0.42;
-
-      this.scaleScratch.set(
-        p.scaleX * (0.85 + 0.15 * lodFactor),
-        p.scaleY * this.heightScaleMultiplier * lodFactor,
-        p.scaleZ * (0.85 + 0.15 * lodFactor)
-      );
-      this.posScratch.set(p.x, p.y - 0.04, p.z);
-      Quaternion.RotationYawPitchRollToRef(p.rotY, tiltX, tiltZ, this.rotScratch);
-      Matrix.ComposeToRef(this.scaleScratch, this.rotScratch, this.posScratch, this.matScratch);
-      this.matScratch.copyToArray(this.matrixBuffer, i * 16);
+      const lod1Idx = this.lod1Batch.indices.length;
+      const mOff = lod1Idx * 16;
+      if (mOff + 16 <= this.lod1Batch.matrixBuffer.length) {
+        this.lod1Batch.indices.push(i);
+        const buf = this.lod1Batch.matrixBuffer;
+        buf[mOff] = lod1Sx * c;
+        buf[mOff + 1] = 0;
+        buf[mOff + 2] = -lod1Sx * s;
+        buf[mOff + 3] = 0;
+        buf[mOff + 4] = shearX;
+        buf[mOff + 5] = lod1Sy;
+        buf[mOff + 6] = shearZ;
+        buf[mOff + 7] = 0;
+        buf[mOff + 8] = lod1Sz * s;
+        buf[mOff + 9] = 0;
+        buf[mOff + 10] = lod1Sz * c;
+        buf[mOff + 11] = 0;
+        buf[mOff + 12] = p.x;
+        buf[mOff + 13] = p.y - 0.03;
+        buf[mOff + 14] = p.z;
+        buf[mOff + 15] = 1;
+        if (updateColors) {
+          this.writeInstanceColor(this.lod1Batch.colorBuffer, lod1Idx, p);
+        }
+      }
     }
   }
 
@@ -378,10 +461,16 @@ export class GrassSystem {
     this.qualityTier = config.qualityTier;
     this.lodDistanceScale = config.lodDistanceScale ?? 1.0;
     this.matrixDirty = true;
+    this.boundsDirty = true;
   }
 
   public dispose(): void {
-    this.mesh.dispose();
+    for (const b of this.heroBatches) {
+      b.mesh.dispose();
+    }
+    this.heroBatches = [];
+    this.lod1Batch.mesh.dispose();
     this.placements = [];
   }
 }
+

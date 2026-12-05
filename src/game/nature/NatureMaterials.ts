@@ -1,6 +1,7 @@
-import { Color3, PBRMaterial, Scene, Texture } from '@babylonjs/core';
+import { Color3, Material, PBRMaterial, Scene, Texture, Vector3, Vector4 } from '@babylonjs/core';
 import { PBRCustomMaterial } from '@babylonjs/materials/custom/pbrCustomMaterial';
 import type { VegetationReactionState } from '../environment/VegetationReactions';
+import type { PBRMapBundle } from '../graphics/procedural/ProceduralPBRTextures';
 import { ProceduralTextureFactory } from '../graphics/procedural/ProceduralTextureFactory';
 import type { WorldQualityTier } from '../types';
 import type { BiomeKind, RgbTuple, WorldWeatherState } from '../world/WorldState';
@@ -29,6 +30,25 @@ function lerp3(a: RgbTuple, b: RgbTuple, t: number): RgbTuple {
     a[1] + (b[1] - a[1]) * t,
     a[2] + (b[2] - a[2]) * t,
   ];
+}
+
+function bindBundleToPBR(
+  mat: PBRMaterial,
+  bundle: PBRMapBundle,
+  normalLevel: number,
+  metallic: number
+): void {
+  mat.albedoTexture = bundle.albedoTex;
+  mat.bumpTexture = bundle.normalTex;
+  if (mat.bumpTexture) {
+    mat.bumpTexture.level = normalLevel;
+  }
+  mat.metallicTexture = bundle.ormTex;
+  mat.useRoughnessFromMetallicTextureGreen = true;
+  mat.useMetallnessFromMetallicTextureBlue = true;
+  mat.useAmbientOcclusionFromMetallicTextureRed = true;
+  mat.useRoughnessFromMetallicTextureAlpha = false;
+  mat.metallic = metallic;
 }
 
 /**
@@ -79,17 +99,17 @@ export function computeSeasonalNaturePalette(
 
   let bark: RgbTuple =
     biome === 'sand'
-      ? [0.4, 0.32, 0.24]
+      ? [0.46, 0.38, 0.29]
       : biome === 'snow'
-        ? [0.24, 0.22, 0.21]
-        : [0.3, 0.22, 0.16];
+        ? [0.3, 0.27, 0.25]
+        : [0.36, 0.28, 0.21];
 
   let stone: RgbTuple =
     biome === 'sand'
-      ? [0.74, 0.56, 0.39]
+      ? [0.78, 0.6, 0.42]
       : biome === 'snow'
-        ? [0.54, 0.6, 0.68]
-        : [0.48, 0.5, 0.48];
+        ? [0.58, 0.64, 0.72]
+        : [0.52, 0.54, 0.52];
 
   if (weather.preset === 'spring') {
     deciduous = lerp3(deciduous, [0.28, 0.56, 0.24], 0.65);
@@ -165,16 +185,15 @@ export function computeSeasonalNaturePalette(
     bark,
     stone,
     snowCap: [0.88, 0.93, 0.98],
-    barkRoughness: Math.max(0.46, 0.92 - wet * 0.38),
-    foliageRoughness: Math.max(0.42, 0.84 - wet * 0.34),
-    stoneRoughness: Math.max(0.38, 0.88 - wet * 0.42),
+    barkRoughness: Math.max(0.46, 0.95 - wet * 0.38),
+    foliageRoughness: Math.max(0.42, 0.88 - wet * 0.34),
+    stoneRoughness: Math.max(0.38, 0.92 - wet * 0.42),
   };
 }
 
 /**
- * Builds a terrain PBRCustomMaterial (@babylonjs/materials) enhanced with procedural
- * world-space cliff striations, macro terrain color variation, and shoreline dampening,
- * while preserving vertex colors (scorch/wetness/snow), bump maps, clearCoat, and shadows.
+ * Builds a terrain PBRCustomMaterial (@babylonjs/materials) enhanced with multi-scale
+ * world-space geological striations, soil/pebble variation, and wet shoreline darkening.
  */
 export function createTerrainPBRCustomMaterial(params: {
   scene: Scene;
@@ -192,10 +211,18 @@ export function createTerrainPBRCustomMaterial(params: {
   mat.albedoTexture = albedoTex;
   mat.bumpTexture = bumpTex;
   if (mat.bumpTexture) {
-    mat.bumpTexture.level = 0.62;
+    mat.bumpTexture.level = 0.72;
   }
   mat.metallic = 0.04;
   mat.roughness = 0.88;
+
+  const groundBundle = textureFactory.getGroundTurfPBRMaps();
+  mat.metallicTexture = groundBundle.ormTex;
+  mat.useRoughnessFromMetallicTextureGreen = true;
+  mat.useMetallnessFromMetallicTextureBlue = true;
+  mat.useAmbientOcclusionFromMetallicTextureRed = true;
+  mat.useRoughnessFromMetallicTextureAlpha = false;
+  mat.ambientTextureStrength = 0.85;
 
   const rockColor =
     biome === 'sand'
@@ -206,6 +233,16 @@ export function createTerrainPBRCustomMaterial(params: {
 
   mat.AddUniform('uWaterLevel', 'float', waterLevel);
   mat.AddUniform('uCliffRockColor', 'vec3', rockColor);
+  mat.AddUniform('uOccCameraPos', 'vec3', new Vector3(0, 20, -40));
+  mat.AddUniform('uOccTarget0', 'vec4', new Vector4(0, 0, 0, 0));
+  mat.AddUniform('uOccTarget1', 'vec4', new Vector4(0, 0, 0, 0));
+  mat.AddUniform('uOccTarget2', 'vec4', new Vector4(0, 0, 0, 0));
+  mat.AddUniform('uOccTarget3', 'vec4', new Vector4(0, 0, 0, 0));
+  mat.AddUniform('uOccCutoutRadius', 'float', 11.5);
+  mat.AddUniform('uContactObj0', 'vec4', new Vector4(0, -100, 0, 0));
+  mat.AddUniform('uContactObj1', 'vec4', new Vector4(0, -100, 0, 0));
+  mat.AddUniform('uContactObj2', 'vec4', new Vector4(0, -100, 0, 0));
+  mat.AddUniform('uContactObj3', 'vec4', new Vector4(0, -100, 0, 0));
 
   mat.Fragment_Definitions(`
     float terrainHash(vec2 p) {
@@ -221,22 +258,100 @@ export function createTerrainPBRCustomMaterial(params: {
       float d = terrainHash(i + vec2(1.0, 1.0));
       return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
     }
+    float occBayer4x4(vec2 fragCoord) {
+      vec2 p = mod(floor(fragCoord), 4.0);
+      float x = p.x;
+      float y = p.y;
+      float idx = y * 4.0 + x;
+      if (idx < 0.5) return 0.0625;
+      if (idx < 1.5) return 0.5625;
+      if (idx < 2.5) return 0.1875;
+      if (idx < 3.5) return 0.6875;
+      if (idx < 4.5) return 0.8125;
+      if (idx < 5.5) return 0.3125;
+      if (idx < 6.5) return 0.9375;
+      if (idx < 7.5) return 0.4375;
+      if (idx < 8.5) return 0.25;
+      if (idx < 9.5) return 0.75;
+      if (idx < 10.5) return 0.125;
+      if (idx < 11.5) return 0.625;
+      if (idx < 12.5) return 0.99;
+      if (idx < 13.5) return 0.5;
+      if (idx < 14.5) return 0.875;
+      return 0.375;
+    }
+    float evalSightlineCutout(vec3 fragPos, vec3 camPos, vec4 targetInfo, float radiusScale) {
+      if (targetInfo.w <= 0.01) return 0.0;
+      vec3 seg = targetInfo.xyz - camPos;
+      float segLenSq = dot(seg, seg);
+      if (segLenSq < 9.0) return 0.0;
+      float t = dot(fragPos - camPos, seg) / segLenSq;
+      if (t <= 0.05 || t >= 0.94) return 0.0;
+      vec3 closest = camPos + seg * t;
+      float d = length(fragPos - closest);
+      float r = radiusScale * mix(1.05, 0.55, t);
+      if (d >= r) return 0.0;
+      float edge = smoothstep(r, r * 0.28, d);
+      return edge * targetInfo.w;
+    }
+    float evalContactShadow(vec3 fragPos, vec4 objInfo) {
+      if (objInfo.w <= 0.01) return 0.0;
+      float dy = objInfo.y - fragPos.y;
+      if (dy < -1.2 || dy > 5.5) return 0.0;
+      vec2 d = (fragPos.xz - objInfo.xz) / vec2(objInfo.w * 1.15, objInfo.w * 0.92);
+      float dist = length(d);
+      float radial = 1.0 - smoothstep(0.45, 1.35, dist);
+      float heightFade = 1.0 - smoothstep(0.4, 4.8, max(0.0, dy));
+      return radial * heightFade * 0.56;
+    }
   `);
 
   mat.Fragment_Before_Lights(`
-    float macro = terrainMacroNoise(vPositionW.xz * 0.085);
-    float micro = terrainMacroNoise(vPositionW.xz * 0.34);
-    float macroMod = 0.90 + macro * 0.16 + micro * 0.06;
+    float cutMask = 0.0;
+    cutMask = max(cutMask, evalSightlineCutout(vPositionW, uOccCameraPos, uOccTarget0, uOccCutoutRadius));
+    cutMask = max(cutMask, evalSightlineCutout(vPositionW, uOccCameraPos, uOccTarget1, uOccCutoutRadius));
+    cutMask = max(cutMask, evalSightlineCutout(vPositionW, uOccCameraPos, uOccTarget2, uOccCutoutRadius));
+    cutMask = max(cutMask, evalSightlineCutout(vPositionW, uOccCameraPos, uOccTarget3, uOccCutoutRadius));
+    if (cutMask > 0.02) {
+      if (cutMask * 0.86 > occBayer4x4(gl_FragCoord.xy)) {
+        discard;
+      }
+      surfaceAlbedo = mix(surfaceAlbedo, vec3(0.42, 0.64, 0.82), smoothstep(0.05, 0.45, cutMask) * 0.24);
+    }
+
+    // Multi-scale noise-perturbed UV offset & mixed spatial frequencies to break terrain tiling
+    float warpA = terrainMacroNoise(vPositionW.xz * 0.032);
+    float warpB = terrainMacroNoise(vPositionW.xz * 0.032 + vec2(17.3, 9.1));
+    vec2 warpedXZ = vPositionW.xz + vec2(warpA - 0.5, warpB - 0.5) * 4.2;
+    float macro = terrainMacroNoise(warpedXZ * 0.068);
+    float micro = terrainMacroNoise(warpedXZ * 0.34);
+    float pebble = terrainMacroNoise(vPositionW.xz * 1.55);
+    float macroMod = 0.83 + macro * 0.21 + micro * 0.09 + pebble * 0.06;
     surfaceAlbedo *= macroMod;
 
-    // Geological strata striations on exposed cliff slopes
-    float slopeMask = smoothstep(0.84, 0.56, clamp(normalW.y, 0.0, 1.0));
-    float strata = 0.82 + 0.18 * sin(vPositionW.y * 2.4 + vPositionW.x * 0.22 + macro * 3.0);
-    surfaceAlbedo = mix(surfaceAlbedo, uCliffRockColor * strata, slopeMask * 0.62);
+    // Triplanar-weighted sedimentary rock strata & crevices on steep slopes
+    vec3 triW = abs(normalW);
+    triW = triW / max(0.0001, triW.x + triW.y + triW.z);
+    float sideNoiseX = terrainMacroNoise(vPositionW.yz * 0.35 + vec2(macro * 1.8));
+    float sideNoiseZ = terrainMacroNoise(vPositionW.xy * 0.35 + vec2(macro * 1.8));
+    float cliffDetail = sideNoiseX * triW.x + pebble * triW.y + sideNoiseZ * triW.z;
+
+    float slopeMask = smoothstep(0.84, 0.54, clamp(normalW.y, 0.0, 1.0));
+    float strata = 0.76 + 0.24 * sin(vPositionW.y * 2.6 + (vPositionW.x + vPositionW.z) * 0.16 + macro * 3.2);
+    float fissure = smoothstep(0.32, 0.68, cliffDetail);
+    surfaceAlbedo = mix(surfaceAlbedo, uCliffRockColor * strata * (0.82 + 0.24 * fissure), slopeMask * 0.72);
 
     // Subtle damp mineral band right along waterline
-    float shoreBand = 1.0 - smoothstep(uWaterLevel - 0.2, uWaterLevel + 1.15, vPositionW.y);
-    surfaceAlbedo *= mix(1.0, 0.72, shoreBand * 0.55);
+    float shoreBand = 1.0 - smoothstep(uWaterLevel - 0.25, uWaterLevel + 1.25, vPositionW.y);
+    surfaceAlbedo *= mix(1.0, 0.66, shoreBand * 0.62);
+
+    // Localized ground contact shadow beneath nearby heavy units
+    float contactAO = 0.0;
+    contactAO = max(contactAO, evalContactShadow(vPositionW, uContactObj0));
+    contactAO = max(contactAO, evalContactShadow(vPositionW, uContactObj1));
+    contactAO = max(contactAO, evalContactShadow(vPositionW, uContactObj2));
+    contactAO = max(contactAO, evalContactShadow(vPositionW, uContactObj3));
+    surfaceAlbedo *= (1.0 - contactAO);
   `);
 
   return mat;
@@ -246,6 +361,8 @@ export class NatureMaterials {
   public readonly barkMat: PBRMaterial;
   public readonly coniferMat: PBRMaterial;
   public readonly deciduousMat: PBRMaterial;
+  public readonly coniferCardMat: PBRMaterial;
+  public readonly deciduousCardMat: PBRMaterial;
   public readonly shrubMat: PBRMaterial;
   public readonly stoneMat: PBRMaterial;
   public readonly snowMat: PBRMaterial;
@@ -255,7 +372,9 @@ export class NatureMaterials {
   private textureFactory: ProceduralTextureFactory;
   private barkTex: Texture;
   private foliageTex: Texture;
+  private foliageCardTex: Texture;
   private stoneTex: Texture;
+  private grassTex: Texture;
   private isSoftwareRenderer: boolean;
 
   constructor(
@@ -273,64 +392,116 @@ export class NatureMaterials {
       textureFactory ??
       new ProceduralTextureFactory(scene, qualityTier, isSoftwareRenderer, anisotropy);
 
-    const bark = this.textureFactory.getBarkTextures();
-    const foliage = this.textureFactory.getFoliageTextures();
-    const stone = this.textureFactory.getStoneTextures();
+    const barkBundle = this.textureFactory.getBarkPBRMaps();
+    const foliageVolBundle = this.textureFactory.getFoliageVolumePBRMaps();
+    const foliageCardBundle = this.textureFactory.getFoliageCardPBRMaps();
+    const stoneBundle = this.textureFactory.getStonePBRMaps();
+    const grassBundle = this.textureFactory.getHeroGrassPBRMaps();
     const snow = this.textureFactory.getSnowDetailTextures();
 
-    this.barkTex = bark.albedoTex;
-    this.foliageTex = foliage.albedoTex;
-    this.stoneTex = stone.albedoTex;
+    this.barkTex = barkBundle.albedoTex;
+    this.foliageTex = foliageVolBundle.albedoTex;
+    this.foliageCardTex = foliageCardBundle.albedoTex;
+    this.stoneTex = stoneBundle.albedoTex;
+    this.grassTex = grassBundle.albedoTex;
 
     this.barkMat = new PBRMaterial('nature-bark-pbr', scene);
-    this.barkMat.albedoTexture = bark.albedoTex;
-    this.barkMat.bumpTexture = bark.bumpTex;
-    this.barkMat.bumpTexture.level = 0.7;
-    this.barkMat.metallic = 0.02;
+    bindBundleToPBR(this.barkMat, barkBundle, 0.88, 0.04);
 
     this.coniferMat = new PBRMaterial('nature-conifer-pbr', scene);
-    this.coniferMat.albedoTexture = foliage.albedoTex;
-    this.coniferMat.bumpTexture = foliage.bumpTex;
-    this.coniferMat.bumpTexture.level = 0.35;
-    this.coniferMat.metallic = 0.02;
+    bindBundleToPBR(this.coniferMat, foliageVolBundle, 0.45, 0.03);
 
     this.deciduousMat = new PBRMaterial('nature-deciduous-pbr', scene);
-    this.deciduousMat.albedoTexture = foliage.albedoTex;
-    this.deciduousMat.bumpTexture = foliage.bumpTex;
-    this.deciduousMat.bumpTexture.level = 0.32;
-    this.deciduousMat.metallic = 0.02;
+    bindBundleToPBR(this.deciduousMat, foliageVolBundle, 0.42, 0.03);
+
+    this.coniferCardMat = new PBRMaterial('nature-conifer-card-pbr', scene);
+    bindBundleToPBR(this.coniferCardMat, foliageCardBundle, 0.45, 0.02);
+    this.coniferCardMat.transparencyMode = Material.MATERIAL_ALPHATEST;
+    this.coniferCardMat.alphaCutOff = 0.38;
+    this.coniferCardMat.backFaceCulling = false;
+    this.coniferCardMat.useAlphaFromAlbedoTexture = true;
+
+    this.deciduousCardMat = new PBRMaterial('nature-deciduous-card-pbr', scene);
+    bindBundleToPBR(this.deciduousCardMat, foliageCardBundle, 0.45, 0.02);
+    this.deciduousCardMat.transparencyMode = Material.MATERIAL_ALPHATEST;
+    this.deciduousCardMat.alphaCutOff = 0.38;
+    this.deciduousCardMat.backFaceCulling = false;
+    this.deciduousCardMat.useAlphaFromAlbedoTexture = true;
 
     this.shrubMat = new PBRMaterial('nature-shrub-pbr', scene);
-    this.shrubMat.albedoTexture = foliage.albedoTex;
-    this.shrubMat.bumpTexture = foliage.bumpTex;
-    this.shrubMat.bumpTexture.level = 0.3;
-    this.shrubMat.metallic = 0.02;
+    bindBundleToPBR(this.shrubMat, foliageVolBundle, 0.4, 0.03);
+    this.shrubMat.backFaceCulling = false;
 
     if (!isSoftwareRenderer) {
-      for (const m of [this.coniferMat, this.deciduousMat, this.shrubMat]) {
+      for (const m of [
+        this.coniferMat,
+        this.deciduousMat,
+        this.coniferCardMat,
+        this.deciduousCardMat,
+        this.shrubMat,
+      ]) {
         m.subSurface.isTranslucencyEnabled = true;
-        m.subSurface.translucencyIntensity = 0.24;
+        m.subSurface.translucencyIntensity = 0.28;
       }
     }
 
     this.stoneMat = new PBRMaterial('nature-stone-pbr', scene);
-    this.stoneMat.albedoTexture = stone.albedoTex;
-    this.stoneMat.bumpTexture = stone.bumpTex;
-    this.stoneMat.bumpTexture.level = 0.72;
-    this.stoneMat.metallic = 0.06;
+    bindBundleToPBR(this.stoneMat, stoneBundle, 0.88, 0.08);
 
     this.snowMat = new PBRMaterial('nature-snow-pbr', scene);
     this.snowMat.albedoTexture = snow.albedoTex;
     this.snowMat.bumpTexture = snow.bumpTex;
-    this.snowMat.bumpTexture.level = 0.28;
+    this.snowMat.bumpTexture.level = 0.32;
     this.snowMat.albedoColor = new Color3(0.88, 0.93, 0.98);
-    this.snowMat.roughness = 0.62;
+    this.snowMat.roughness = 0.6;
     this.snowMat.metallic = 0.02;
 
-    this.grassMat = new PBRMaterial('nature-grass-pbr', scene);
-    this.grassMat.metallic = 0.01;
-    this.grassMat.roughness = 0.86;
-    this.grassMat.backFaceCulling = false;
+    // Hero Grass PBRCustomMaterial: full 1024-2048px albedo + normal + ORM + SSS translucency + sheen + cuticle clearcoat + world noise anti-tiling
+    const heroGrassMat = new PBRCustomMaterial('nature-grass-pbr', scene);
+    bindBundleToPBR(heroGrassMat, grassBundle, 0.86, 0.01);
+    heroGrassMat.albedoColor = new Color3(1.0, 1.0, 1.0);
+    heroGrassMat.roughness = 0.64;
+    heroGrassMat.ambientTextureStrength = 0.48;
+    heroGrassMat.backFaceCulling = false;
+    if (!isSoftwareRenderer) {
+      heroGrassMat.subSurface.isTranslucencyEnabled = true;
+      heroGrassMat.subSurface.translucencyIntensity = 0.44;
+      heroGrassMat.subSurface.tintColor = new Color3(0.72, 0.92, 0.36);
+
+      heroGrassMat.sheen.isEnabled = true;
+      heroGrassMat.sheen.intensity = 0.34;
+      heroGrassMat.sheen.roughness = 0.56;
+      heroGrassMat.sheen.color = new Color3(0.86, 0.95, 0.76);
+
+      heroGrassMat.clearCoat.isEnabled = true;
+      heroGrassMat.clearCoat.intensity = 0.16;
+      heroGrassMat.clearCoat.roughness = 0.24;
+    }
+    heroGrassMat.Fragment_Definitions(`
+      float grassHash(vec2 p) {
+        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+      }
+      float grassWorldNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = grassHash(i);
+        float b = grassHash(i + vec2(1.0, 0.0));
+        float c = grassHash(i + vec2(0.0, 1.0));
+        float d = grassHash(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+    `);
+    heroGrassMat.Fragment_Before_Lights(`
+      // World-space multi-scale chlorophyll variation & moisture/dry mottling to eliminate clone look
+      float macroField = grassWorldNoise(vPositionW.xz * 0.18);
+      float microPatch = grassWorldNoise(vPositionW.xz * 1.45 + vec2(vPositionW.y * 0.6));
+      vec3 dryTint = vec3(1.08, 0.96, 0.68);
+      vec3 lushTint = vec3(0.88, 1.06, 0.84);
+      surfaceAlbedo *= mix(lushTint, dryTint, smoothstep(0.32, 0.84, macroField) * 0.35);
+      surfaceAlbedo *= 0.92 + microPatch * 0.16;
+    `);
+    this.grassMat = heroGrassMat;
 
     this.applyWeather(biome, weather);
   }
@@ -352,6 +523,8 @@ export class NatureMaterials {
       p.coniferFoliage[2]
     );
     this.coniferMat.roughness = p.foliageRoughness;
+    this.coniferCardMat.albedoColor.copyFrom(this.coniferMat.albedoColor);
+    this.coniferCardMat.roughness = p.foliageRoughness;
 
     this.deciduousMat.albedoColor = new Color3(
       p.deciduousFoliage[0],
@@ -359,6 +532,8 @@ export class NatureMaterials {
       p.deciduousFoliage[2]
     );
     this.deciduousMat.roughness = p.foliageRoughness;
+    this.deciduousCardMat.albedoColor.copyFrom(this.deciduousMat.albedoColor);
+    this.deciduousCardMat.roughness = p.foliageRoughness;
 
     this.shrubMat.albedoColor = new Color3(
       p.shrubFoliage[0],
@@ -375,8 +550,16 @@ export class NatureMaterials {
       this.stoneMat.clearCoat.roughness = 0.18;
     }
 
-    this.grassMat.albedoColor = new Color3(p.grassTip[0], p.grassTip[1], p.grassTip[2]);
-    this.grassMat.roughness = Math.max(0.42, 0.88 - wet * 0.4);
+    // Keep grassMat.albedoColor neutral white: GrassSystem supplies per-clump seasonal meadow colors via thinInstance color buffer (avoids squaring/darkening the albedo)
+    this.grassMat.albedoColor = new Color3(1.0, 1.0, 1.0);
+    this.grassMat.roughness = Math.max(0.36, 0.68 - wet * 0.32);
+    if (!this.isSoftwareRenderer) {
+      this.grassMat.clearCoat.isEnabled = true;
+      this.grassMat.clearCoat.intensity = 0.14 + wet * 0.44;
+      this.grassMat.clearCoat.roughness = Math.max(0.1, 0.25 - wet * 0.14);
+      this.grassMat.sheen.isEnabled = true;
+      this.grassMat.sheen.intensity = Math.max(0.16, 0.36 - wet * 0.18);
+    }
 
     return p;
   }
@@ -384,23 +567,36 @@ export class NatureMaterials {
   public applyQualityConfig(anisotropy: number, isSoftwareRenderer?: boolean): void {
     if (typeof isSoftwareRenderer === 'boolean') {
       this.isSoftwareRenderer = isSoftwareRenderer;
-      for (const m of [this.coniferMat, this.deciduousMat, this.shrubMat]) {
+      for (const m of [
+        this.coniferMat,
+        this.deciduousMat,
+        this.coniferCardMat,
+        this.deciduousCardMat,
+        this.shrubMat,
+        this.grassMat,
+      ]) {
         m.subSurface.isTranslucencyEnabled = !isSoftwareRenderer;
       }
       if (isSoftwareRenderer) {
         this.stoneMat.clearCoat.isEnabled = false;
+        this.grassMat.clearCoat.isEnabled = false;
+        this.grassMat.sheen.isEnabled = false;
       }
     }
     this.textureFactory.setAnisotropy(anisotropy);
     this.barkTex.anisotropicFilteringLevel = anisotropy;
     this.foliageTex.anisotropicFilteringLevel = anisotropy;
+    this.foliageCardTex.anisotropicFilteringLevel = anisotropy;
     this.stoneTex.anisotropicFilteringLevel = anisotropy;
+    this.grassTex.anisotropicFilteringLevel = anisotropy;
   }
 
   public dispose(): void {
     this.barkMat.dispose();
     this.coniferMat.dispose();
     this.deciduousMat.dispose();
+    this.coniferCardMat.dispose();
+    this.deciduousCardMat.dispose();
     this.shrubMat.dispose();
     this.stoneMat.dispose();
     this.snowMat.dispose();

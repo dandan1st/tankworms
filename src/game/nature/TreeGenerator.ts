@@ -5,7 +5,9 @@ import {
   Scene,
   ShadowGenerator,
   TransformNode,
+  Vector3,
   VertexBuffer,
+  VertexData,
 } from '@babylonjs/core';
 import type { BiomeKind } from '../world/WorldState';
 import type { NatureMaterials } from './NatureMaterials';
@@ -31,17 +33,20 @@ function seededRandom(seed: number, index: number): number {
 }
 
 /**
- * Applies multi-harmonic deterministic organic deformation to a mesh's vertices
- * so foliage boughs and bark limbs have rich, rounded natural silhouettes.
+ * Applies multi-harmonic organic vertex displacement AND vertex-color ambient occlusion
+ * (darker core crevices, sunlit outer canopy tips).
  */
-function deformOrganicMesh(
+function deformAndShadeCanopyMesh(
   mesh: Mesh,
   seed: number,
   amplitude: number,
-  verticalAmpScale = 0.55
+  verticalAmpScale = 0.55,
+  coreBrightness = 0.58
 ): void {
   const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
   if (!pos) return;
+
+  let maxR = 0.001;
   for (let i = 0; i < pos.length; i += 3) {
     const vx = pos[i];
     const vy = pos[i + 1];
@@ -55,9 +60,161 @@ function deformOrganicMesh(
     pos[i] = vx * scale;
     pos[i + 1] = vy * (1 + n * amplitude * verticalAmpScale);
     pos[i + 2] = vz * scale;
+
+    const r = Math.hypot(pos[i], pos[i + 1], pos[i + 2]);
+    if (r > maxR) maxR = r;
   }
+
+  const colors = new Float32Array((pos.length / 3) * 4);
+  for (let i = 0, v = 0; i < pos.length; i += 3, v++) {
+    const vy = pos[i + 1];
+    const r = Math.hypot(pos[i], vy, pos[i + 2]) / maxR;
+    const upCatch = Math.max(0, Math.min(1, vy / maxR * 0.5 + 0.55));
+    const shade = Math.min(1, coreBrightness + (1 - coreBrightness) * (r * 0.65 + upCatch * 0.35));
+    const c4 = v * 4;
+    colors[c4] = shade;
+    colors[c4 + 1] = Math.min(1, shade * 1.02);
+    colors[c4 + 2] = shade * 0.96;
+    colors[c4 + 3] = 1;
+  }
+
   mesh.updateVerticesData(VertexBuffer.PositionKind, pos);
+  mesh.setVerticesData(VertexBuffer.ColorKind, colors, false);
   mesh.createNormals(false);
+}
+
+/**
+ * Ensures any mesh carries VertexBuffer.ColorKind (white default) so multi-material merges
+ * preserve identical vertex attribute layout for ThinInstance color buffers.
+ */
+function ensureVertexColors(mesh: Mesh, brightness = 1.0): void {
+  if (mesh.isVerticesDataPresent(VertexBuffer.ColorKind)) return;
+  const count = mesh.getTotalVertices();
+  const colors = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    const o = i * 4;
+    colors[o] = brightness;
+    colors[o + 1] = brightness;
+    colors[o + 2] = brightness;
+    colors[o + 3] = 1;
+  }
+  mesh.setVerticesData(VertexBuffer.ColorKind, colors, false);
+}
+
+/**
+ * Builds a single continuous curved, smoothly tapered tube along a multi-point spline
+ * so tree trunks and branches have zero cylinder seam joints.
+ */
+function createTaperedSplineTube(
+  name: string,
+  points: Vector3[],
+  startRadius: number,
+  endRadius: number,
+  tessellation: number,
+  scene: Scene,
+  rootFlare = false
+): Mesh {
+  const tube = MeshBuilder.CreateTube(
+    name,
+    {
+      path: points,
+      radiusFunction: (i) => {
+        const t = i / Math.max(1, points.length - 1);
+        const flare = rootFlare ? Math.pow(Math.max(0, 1 - t * 3.6), 2) * startRadius * 0.45 : 0;
+        return startRadius + (endRadius - startRadius) * Math.pow(t, 0.85) + flare;
+      },
+      tessellation,
+      cap: Mesh.CAP_END,
+      sideOrientation: Mesh.DOUBLESIDE,
+    },
+    scene
+  );
+  tube.createNormals(false);
+  return tube;
+}
+
+/**
+ * Builds crossed cupped 3D botanical sprig cards around outer crown anchor positions
+ * so foliage canopies show crisp serrated leaf silhouettes from every camera angle.
+ */
+function buildLeafSprigClusterMesh(
+  name: string,
+  anchors: Array<{ x: number; y: number; z: number; size: number; seed: number }>,
+  scene: Scene
+): Mesh | null {
+  if (anchors.length === 0) return null;
+
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+  let vertOffset = 0;
+
+  for (let a = 0; a < anchors.length; a++) {
+    const anc = anchors[a];
+    const r1 = seededRandom(anc.seed, a * 11 + 1);
+    const r2 = seededRandom(anc.seed, a * 11 + 2);
+    const baseYaw = r1 * Math.PI * 2;
+    const half = anc.size * 0.5;
+
+    // 2 crossed, slightly tilted botanical planes per anchor
+    for (let plane = 0; plane < 2; plane++) {
+      const yaw = baseYaw + plane * (Math.PI * 0.52) + (r2 - 0.5) * 0.25;
+      const tilt = (plane === 0 ? 0.24 : -0.22) + (r1 - 0.5) * 0.2;
+      const cosY = Math.cos(yaw);
+      const sinY = Math.sin(yaw);
+
+      const localCorners: Array<[number, number, number, number, number]> = [
+        [-half, -half * 0.72, 0.06, 0, 1],
+        [half, -half * 0.72, -0.06, 1, 1],
+        [half, half * 0.92, 0.06, 1, 0],
+        [-half, half * 0.92, -0.06, 0, 0],
+      ];
+
+      const shade = 0.82 + r2 * 0.18;
+      for (let k = 0; k < 4; k++) {
+        const [lx, ly, lz, u, v] = localCorners[k];
+        // Apply slight X tilt then Y yaw
+        const ty = ly * Math.cos(tilt) - lz * Math.sin(tilt);
+        const tz = ly * Math.sin(tilt) + lz * Math.cos(tilt);
+        const wx = lx * cosY - tz * sinY + anc.x;
+        const wy = ty + anc.y;
+        const wz = lx * sinY + tz * cosY + anc.z;
+
+        positions.push(wx, wy, wz);
+        // Outward-biased soft normal so leaf sprigs catch skylight smoothly from all angles
+        const nx = wx - anc.x * 0.35;
+        const ny = Math.max(0.25, ty + 0.5);
+        const nz = wz - anc.z * 0.35;
+        const nLen = Math.hypot(nx, ny, nz) || 1;
+        normals.push(nx / nLen, ny / nLen, nz / nLen);
+        uvs.push(u, v);
+        colors.push(shade, Math.min(1, shade * 1.02), shade * 0.96, 1);
+      }
+
+      indices.push(
+        vertOffset + 0,
+        vertOffset + 1,
+        vertOffset + 2,
+        vertOffset + 0,
+        vertOffset + 2,
+        vertOffset + 3
+      );
+      vertOffset += 4;
+    }
+  }
+
+  const vd = new VertexData();
+  vd.positions = positions;
+  vd.normals = normals;
+  vd.uvs = uvs;
+  vd.colors = colors;
+  vd.indices = indices;
+
+  const mesh = new Mesh(name, scene);
+  vd.applyToMesh(mesh, false);
+  return mesh;
 }
 
 function buildTrunkParts(
@@ -71,148 +228,152 @@ function buildTrunkParts(
   const parts: Mesh[] = [];
 
   if (species === 'log') {
-    const log = MeshBuilder.CreateCylinder(
+    const pts: Vector3[] = [];
+    for (let s = 0; s <= 5; s++) {
+      const t = s / 5;
+      pts.push(
+        new Vector3(
+          (t - 0.5) * 5.6,
+          0.28 + Math.sin(t * Math.PI) * 0.06,
+          Math.sin(t * 2.4 + r1 * 3) * 0.16
+        )
+      );
+    }
+    const log = createTaperedSplineTube(
       `tree-log-${seed}-${index}`,
-      { diameterTop: 0.46, diameterBottom: 0.68, height: 4.3, tessellation: 10 },
-      scene
+      pts,
+      0.36,
+      0.22,
+      10,
+      scene,
+      false
     );
-    log.rotation.z = Math.PI / 2 + (r1 - 0.5) * 0.14;
     log.rotation.y = r2 * Math.PI;
-    log.position.y = 0.28;
-    deformOrganicMesh(log, seed + index, 0.08, 0.75);
     parts.push(log);
-    return { parts, trunkHeight: 0.6 };
+    return { parts, trunkHeight: 0.65 };
   }
 
   const isDead = species === 'dead';
   const isBroadleaf = species === 'broadleaf';
-  const trunkHeight = isDead ? 4.5 : isBroadleaf ? 3.9 + r1 * 0.95 : 5.2 + r1 * 1.65;
+  const trunkHeight = isDead ? 8.2 + r1 * 2.2 : isBroadleaf ? 6.8 + r1 * 2.0 : 9.8 + r1 * 3.2;
 
-  // Root flare buttresses anchored into soil
+  // 1. Continuous curved & tapered main trunk with natural buttress root flare
+  const trunkPts: Vector3[] = [];
+  const leanX = (r1 - 0.5) * (isBroadleaf ? 0.92 : 0.48);
+  const leanZ = (r2 - 0.5) * (isBroadleaf ? 0.88 : 0.44);
+  const stations = 7;
+  for (let s = 0; s < stations; s++) {
+    const t = s / (stations - 1);
+    const curve = Math.sin(t * Math.PI * 1.15);
+    trunkPts.push(
+      new Vector3(
+        leanX * t + curve * (r2 - 0.5) * 0.32,
+        -0.15 + t * (trunkHeight + 0.15),
+        leanZ * t + curve * (r1 - 0.5) * 0.32
+      )
+    );
+  }
+  const baseRadius = isBroadleaf ? 0.54 : 0.44;
+  const topRadius = isDead ? 0.08 : isBroadleaf ? 0.16 : 0.08;
+  const trunk = createTaperedSplineTube(
+    `trunk-spline-${seed}-${index}`,
+    trunkPts,
+    baseRadius,
+    topRadius,
+    isBroadleaf ? 12 : 10,
+    scene,
+    true
+  );
+  parts.push(trunk);
+
+  // 2. Curved buttress root flares anchoring trunk organically into soil
   const rootCount = isBroadleaf ? 4 : 3;
   for (let rt = 0; rt < rootCount; rt++) {
     const rr = seededRandom(seed, index * 29 + rt);
-    const az = (rt / rootCount) * Math.PI * 2 + rr * 0.65;
-    const buttress = MeshBuilder.CreateCylinder(
-      `root-flare-${seed}-${index}-${rt}`,
-      {
-        diameterTop: 0.16,
-        diameterBottom: isBroadleaf ? 0.44 : 0.36,
-        height: 1.05 + rr * 0.35,
-        tessellation: 7,
-      },
-      scene
+    const az = (rt / rootCount) * Math.PI * 2 + rr * 0.68;
+    const dx = Math.cos(az);
+    const dz = Math.sin(az);
+    const rootLen = (isBroadleaf ? 1.65 : 1.45) + rr * 0.45;
+    const rootPts = [
+      new Vector3(dx * 0.18, 0.92 + rr * 0.32, dz * 0.18),
+      new Vector3(dx * (rootLen * 0.52), 0.3, dz * (rootLen * 0.52)),
+      new Vector3(dx * rootLen, -0.18, dz * rootLen),
+    ];
+    const rootMesh = createTaperedSplineTube(
+      `root-spline-${seed}-${index}-${rt}`,
+      rootPts,
+      isBroadleaf ? 0.27 : 0.22,
+      0.065,
+      7,
+      scene,
+      false
     );
-    buttress.position.set(Math.cos(az) * 0.24, 0.34, Math.sin(az) * 0.24);
-    Quaternion.RotationYawPitchRoll(-az, 0, -0.48).toEulerAnglesToRef(buttress.rotation);
-    parts.push(buttress);
+    parts.push(rootMesh);
   }
 
-  // Lower tapered trunk segment (rounded 11-sided)
-  const lowerH = trunkHeight * 0.42;
-  const lower = MeshBuilder.CreateCylinder(
-    `trunk-low-${seed}-${index}`,
-    {
-      diameterTop: isBroadleaf ? 0.52 : 0.42,
-      diameterBottom: isBroadleaf ? 0.84 : 0.72,
-      height: lowerH,
-      tessellation: 11,
-    },
-    scene
-  );
-  lower.position.y = lowerH * 0.5;
-  lower.rotation.x = (r1 - 0.5) * 0.1;
-  lower.rotation.z = (r2 - 0.5) * 0.1;
-  parts.push(lower);
-
-  // Mid curved trunk segment (rounded 10-sided)
-  const midH = trunkHeight * 0.36;
-  const midOffX = Math.sin(lower.rotation.z) * -lowerH * 0.44;
-  const midOffZ = Math.sin(lower.rotation.x) * lowerH * 0.44;
-  const mid = MeshBuilder.CreateCylinder(
-    `trunk-mid-${seed}-${index}`,
-    {
-      diameterTop: isBroadleaf ? 0.34 : 0.26,
-      diameterBottom: isBroadleaf ? 0.52 : 0.42,
-      height: midH,
-      tessellation: 10,
-    },
-    scene
-  );
-  mid.position.set(midOffX, lowerH * 0.9 + midH * 0.46, midOffZ);
-  mid.rotation.x = lower.rotation.x * 0.6 + (r2 - 0.5) * 0.14;
-  mid.rotation.z = lower.rotation.z * 0.6 - (r1 - 0.5) * 0.14;
-  parts.push(mid);
-
-  // Upper tapered leader segment (rounded 9-sided)
-  const upperH = trunkHeight * 0.34;
-  const upper = MeshBuilder.CreateCylinder(
-    `trunk-up-${seed}-${index}`,
-    {
-      diameterTop: isDead ? 0.08 : isBroadleaf ? 0.18 : 0.1,
-      diameterBottom: isBroadleaf ? 0.34 : 0.26,
-      height: upperH,
-      tessellation: 9,
-    },
-    scene
-  );
-  upper.position.set(
-    midOffX + Math.sin(mid.rotation.z) * -midH * 0.42,
-    lowerH * 0.9 + midH * 0.86 + upperH * 0.42,
-    midOffZ + Math.sin(mid.rotation.x) * midH * 0.42
-  );
-  upper.rotation.x = mid.rotation.x * 0.5 + (r1 - 0.5) * 0.14;
-  upper.rotation.z = mid.rotation.z * 0.5 + (r2 - 0.5) * 0.14;
-  parts.push(upper);
-
-  // Tapered primary & curved secondary structural branches
+  // 3. Curved tapering primary limbs & secondary forked twigs
   const limbCount = isBroadleaf ? 5 : isDead ? 5 : 4;
   for (let b = 0; b < limbCount; b++) {
     const br = seededRandom(seed, index * 31 + b);
-    const limbLen = isBroadleaf ? 1.8 + br * 0.85 : isDead ? 1.65 + br * 0.9 : 1.1 + br * 0.45;
-    const angle = (b / limbCount) * Math.PI * 2 + br * 0.78;
-    const mountY = trunkHeight * (isBroadleaf ? 0.55 + b * 0.065 : 0.42 + b * 0.11);
-    const tilt = isBroadleaf ? 0.68 + br * 0.26 : isDead ? 0.8 + br * 0.42 : 1.02;
+    const br2 = seededRandom(seed, index * 37 + b);
+    const angle = (b / limbCount) * Math.PI * 2 + br * 0.85;
+    const frac = isBroadleaf ? 0.52 + b * 0.07 : 0.4 + b * 0.12;
+    const startY = trunkHeight * frac;
+    const trunkOffX = leanX * frac;
+    const trunkOffZ = leanZ * frac;
 
-    const limb = MeshBuilder.CreateCylinder(
-      `limb-${seed}-${index}-${b}`,
-      {
-        diameterTop: 0.1,
-        diameterBottom: isBroadleaf ? 0.24 : 0.16,
-        height: limbLen,
-        tessellation: 7,
-      },
-      scene
+    const limbLen = isBroadleaf ? 2.8 + br * 1.1 : isDead ? 2.4 + br * 1.0 : 1.85 + br * 0.72;
+    const dx = Math.cos(angle);
+    const dz = Math.sin(angle);
+    const rise = isBroadleaf ? 1.55 + br2 * 0.68 : isDead ? 1.15 + br2 * 0.65 : -0.26 + br * 0.32;
+
+    const p0 = new Vector3(trunkOffX, startY, trunkOffZ);
+    const p1 = new Vector3(
+      trunkOffX + dx * (limbLen * 0.48),
+      startY + rise * 0.42,
+      trunkOffZ + dz * (limbLen * 0.48)
     );
-    const endX = Math.cos(angle) * (limbLen * 0.45);
-    const endY = mountY + Math.cos(tilt) * (limbLen * 0.45);
-    const endZ = Math.sin(angle) * (limbLen * 0.45);
-    limb.position.set(endX * 0.8, mountY + Math.cos(tilt) * (limbLen * 0.35), endZ * 0.8);
-    Quaternion.RotationYawPitchRoll(-angle, 0, -tilt).toEulerAnglesToRef(limb.rotation);
-    parts.push(limb);
+    const p2 = new Vector3(
+      trunkOffX + dx * limbLen,
+      startY + rise,
+      trunkOffZ + dz * limbLen
+    );
 
-    // Secondary forked twig extending upward/outward on broadleaf & dead snags
+    const limbTube = createTaperedSplineTube(
+      `limb-spline-${seed}-${index}-${b}`,
+      [p0, p1, p2],
+      isBroadleaf ? 0.2 : 0.14,
+      0.055,
+      7,
+      scene,
+      false
+    );
+    parts.push(limbTube);
+
     if (isBroadleaf || isDead) {
+      const forkAz = angle + (br > 0.5 ? 0.52 : -0.52);
       const twigLen = limbLen * 0.62;
-      const twig = MeshBuilder.CreateCylinder(
-        `twig-${seed}-${index}-${b}`,
-        {
-          diameterTop: 0.04,
-          diameterBottom: 0.1,
-          height: twigLen,
-          tessellation: 6,
-        },
-        scene
+      const t0 = p1.clone();
+      const t1 = new Vector3(
+        t0.x + Math.cos(forkAz) * twigLen * 0.55,
+        t0.y + 0.52,
+        t0.z + Math.sin(forkAz) * twigLen * 0.55
       );
-      const twigAz = angle + (br > 0.5 ? 0.42 : -0.42);
-      const twigTilt = Math.max(0.32, tilt - 0.28);
-      twig.position.set(
-        endX * 1.45 + Math.cos(twigAz) * twigLen * 0.28,
-        endY + 0.18 + Math.cos(twigTilt) * twigLen * 0.28,
-        endZ * 1.45 + Math.sin(twigAz) * twigLen * 0.28
+      const t2 = new Vector3(
+        t0.x + Math.cos(forkAz) * twigLen,
+        t0.y + 0.95 + br2 * 0.38,
+        t0.z + Math.sin(forkAz) * twigLen
       );
-      Quaternion.RotationYawPitchRoll(-twigAz, 0, -twigTilt).toEulerAnglesToRef(twig.rotation);
-      parts.push(twig);
+      const twigTube = createTaperedSplineTube(
+        `twig-spline-${seed}-${index}-${b}`,
+        [t0, t1, t2],
+        0.095,
+        0.028,
+        6,
+        scene,
+        false
+      );
+      parts.push(twigTube);
     }
   }
 
@@ -225,124 +386,192 @@ function buildCrownParts(
   seed: number,
   index: number,
   scene: Scene
-): { foliageParts: Mesh[]; snowParts: Mesh[] } {
-  const foliageParts: Mesh[] = [];
+): {
+  foliageVolumes: Mesh[];
+  sprigAnchors: Array<{ x: number; y: number; z: number; size: number; seed: number }>;
+  snowParts: Mesh[];
+} {
+  const foliageVolumes: Mesh[] = [];
+  const sprigAnchors: Array<{ x: number; y: number; z: number; size: number; seed: number }> = [];
   const snowParts: Mesh[] = [];
 
   if (species === 'dead' || species === 'log') {
-    return { foliageParts, snowParts };
+    return { foliageVolumes, sprigAnchors, snowParts };
   }
 
   if (species === 'broadleaf') {
-    // Rich 8-lobe sculpted asymmetrical broadleaf canopy (rounded IcoSphere subdivisions)
     const clusters: Array<{ x: number; y: number; z: number; sx: number; sy: number; sz: number }> = [
-      { x: 0, y: trunkHeight * 0.96, z: 0, sx: 2.35, sy: 1.55, sz: 2.25 },
-      { x: 1.18, y: trunkHeight * 0.82, z: 0.56, sx: 1.72, sy: 1.24, sz: 1.65 },
-      { x: -1.14, y: trunkHeight * 0.85, z: -0.48, sx: 1.82, sy: 1.32, sz: 1.68 },
-      { x: 0.26, y: trunkHeight * 0.78, z: -1.06, sx: 1.62, sy: 1.18, sz: 1.58 },
-      { x: -0.36, y: trunkHeight * 0.88, z: 1.06, sx: 1.58, sy: 1.2, sz: 1.55 },
-      { x: 0.45, y: trunkHeight * 1.12, z: -0.18, sx: 1.45, sy: 1.15, sz: 1.42 },
-      { x: -0.58, y: trunkHeight * 1.06, z: 0.35, sx: 1.32, sy: 1.08, sz: 1.3 },
-      { x: 0.86, y: trunkHeight * 0.95, z: -0.78, sx: 1.25, sy: 1.02, sz: 1.25 },
+      { x: 0, y: trunkHeight * 0.96, z: 0, sx: 3.6, sy: 2.35, sz: 3.45 },
+      { x: 1.9, y: trunkHeight * 0.82, z: 0.9, sx: 2.7, sy: 1.92, sz: 2.6 },
+      { x: -1.85, y: trunkHeight * 0.85, z: -0.78, sx: 2.82, sy: 2.05, sz: 2.62 },
+      { x: 0.42, y: trunkHeight * 0.78, z: -1.72, sx: 2.5, sy: 1.85, sz: 2.46 },
+      { x: -0.58, y: trunkHeight * 0.88, z: 1.72, sx: 2.45, sy: 1.86, sz: 2.4 },
+      { x: 0.72, y: trunkHeight * 1.1, z: -0.3, sx: 2.24, sy: 1.8, sz: 2.2 },
+      { x: -0.94, y: trunkHeight * 1.05, z: 0.56, sx: 2.05, sy: 1.66, sz: 2.02 },
+      { x: 1.4, y: trunkHeight * 0.95, z: -1.26, sx: 1.95, sy: 1.56, sz: 1.95 },
     ];
 
     for (let c = 0; c < clusters.length; c++) {
       const cl = clusters[c];
       const cr = seededRandom(seed, index * 47 + c);
+      const bx = cl.x + (cr - 0.5) * 0.4;
+      const by = cl.y + (cr - 0.5) * 0.34;
+      const bz = cl.z;
+
       const bough = MeshBuilder.CreateIcoSphere(
         `broadleaf-cluster-${seed}-${index}-${c}`,
-        { radius: 0.82, subdivisions: 2 },
+        { radius: 0.78, subdivisions: 2 },
         scene
       );
-      bough.position.set(cl.x + (cr - 0.5) * 0.28, cl.y + (cr - 0.5) * 0.24, cl.z);
+      bough.position.set(bx, by, bz);
       bough.scaling.set(cl.sx, cl.sy, cl.sz);
       bough.rotation.y = cr * Math.PI * 2;
-      deformOrganicMesh(bough, seed + c * 11, 0.14);
-      foliageParts.push(bough);
+      deformAndShadeCanopyMesh(bough, seed + c * 11, 0.16, 0.55, 0.5);
+      foliageVolumes.push(bough);
+
+      // Add exterior botanical leaf sprig cards around perimeter of bough
+      for (let s = 0; s < 2; s++) {
+        const sr = seededRandom(seed, index * 83 + c * 7 + s);
+        const az = sr * Math.PI * 2 + s * Math.PI;
+        sprigAnchors.push({
+          x: bx + Math.cos(az) * cl.sx * 0.62,
+          y: by + (sr - 0.35) * cl.sy * 0.55,
+          z: bz + Math.sin(az) * cl.sz * 0.62,
+          size: 2.1 + sr * 0.75,
+          seed: seed + c * 13 + s,
+        });
+      }
 
       if (c === 0 || c === 5 || c === 6) {
         const cap = MeshBuilder.CreateIcoSphere(
           `broadleaf-snow-${seed}-${index}-${c}`,
-          { radius: 0.72, subdivisions: 2 },
+          { radius: 0.7, subdivisions: 2 },
           scene
         );
-        cap.position.set(bough.position.x, bough.position.y + cl.sy * 0.42, bough.position.z);
-        cap.scaling.set(cl.sx * 0.88, cl.sy * 0.34, cl.sz * 0.88);
-        deformOrganicMesh(cap, seed + c * 17, 0.11);
+        cap.position.set(bx, by + cl.sy * 0.42, bz);
+        cap.scaling.set(cl.sx * 0.86, cl.sy * 0.32, cl.sz * 0.86);
+        deformAndShadeCanopyMesh(cap, seed + c * 17, 0.11, 0.55, 0.85);
         snowParts.push(cap);
       }
     }
-    return { foliageParts, snowParts };
+    return { foliageVolumes, sprigAnchors, snowParts };
   }
 
-  // Coniferous trees (pine, spruce, fir):
-  // Sculpted, rounded IcoSphere bough tiers in staggered radial whorls
+  // Coniferous trees (pine, spruce, fir) — ~11.5-15m tall real-world forest proportions
   const tierCount = species === 'spruce' ? 6 : 5;
   for (let t = 0; t < tierCount; t++) {
     const tierFrac = t / Math.max(1, tierCount - 1);
-    const tierY = trunkHeight * (0.34 + tierFrac * 0.58);
-    const tierRadius = (species === 'pine' ? 2.15 : 1.9) * (1 - tierFrac * 0.68);
+    const tierY = trunkHeight * (0.32 + tierFrac * 0.58);
+    const tierRadius = (species === 'pine' ? 3.4 : 3.0) * (1 - tierFrac * 0.68);
     const boughsInTier = t === tierCount - 1 ? 3 : 4;
 
     for (let b = 0; b < boughsInTier; b++) {
       const br = seededRandom(seed, index * 61 + t * 13 + b);
       const az = (b / boughsInTier) * Math.PI * 2 + t * 0.82 + (br - 0.5) * 0.45;
-      const reach = tierRadius * (0.52 + br * 0.32);
+      const reach = tierRadius * (0.52 + br * 0.3);
+      const bx = Math.cos(az) * reach;
+      const by = tierY - reach * 0.18 + (br - 0.5) * 0.28;
+      const bz = Math.sin(az) * reach;
 
       const bough = MeshBuilder.CreateIcoSphere(
         `conifer-bough-${seed}-${index}-${t}-${b}`,
-        { radius: 0.76, subdivisions: 2 },
+        { radius: 1.05, subdivisions: 2 },
         scene
       );
-      bough.position.set(
-        Math.cos(az) * reach,
-        tierY - reach * 0.18 + (br - 0.5) * 0.2,
-        Math.sin(az) * reach
-      );
+      bough.position.set(bx, by, bz);
       bough.scaling.set(
-        0.92 + tierRadius * 0.46,
-        0.46 + (1 - tierFrac) * 0.22,
-        0.82 + tierRadius * 0.36
+        0.95 + tierRadius * 0.34,
+        0.5 + (1 - tierFrac) * 0.24,
+        0.85 + tierRadius * 0.28
       );
       Quaternion.RotationYawPitchRoll(
         -az,
         0,
         species === 'spruce' ? -0.34 : -0.18
       ).toEulerAnglesToRef(bough.rotation);
-      deformOrganicMesh(bough, seed + t * 19 + b, 0.15);
-      foliageParts.push(bough);
+      deformAndShadeCanopyMesh(bough, seed + t * 19 + b, 0.17, 0.55, 0.48);
+      foliageVolumes.push(bough);
+
+      if (t % 2 === 0 || b % 2 === 0) {
+        sprigAnchors.push({
+          x: bx * 1.24,
+          y: by - 0.08,
+          z: bz * 1.24,
+          size: 1.55 + (1 - tierFrac) * 0.75,
+          seed: seed + t * 23 + b,
+        });
+      }
 
       if (t >= 1 && b % 2 === 0) {
         const cap = MeshBuilder.CreateIcoSphere(
           `conifer-snow-${seed}-${index}-${t}-${b}`,
-          { radius: 0.64, subdivisions: 2 },
+          { radius: 0.9, subdivisions: 2 },
           scene
         );
-        cap.position.set(bough.position.x, bough.position.y + 0.22, bough.position.z);
+        cap.position.set(bx, by + 0.34, bz);
         cap.scaling.set(
           bough.scaling.x * 0.85,
-          bough.scaling.y * 0.36,
+          bough.scaling.y * 0.35,
           bough.scaling.z * 0.85
         );
         cap.rotation.copyFrom(bough.rotation);
-        deformOrganicMesh(cap, seed + t * 29 + b, 0.1);
+        deformAndShadeCanopyMesh(cap, seed + t * 29 + b, 0.1, 0.55, 0.85);
         snowParts.push(cap);
       }
     }
   }
 
-  // Rounded conifer spire crown tip
   const tip = MeshBuilder.CreateIcoSphere(
     `conifer-tip-${seed}-${index}`,
-    { radius: 0.68, subdivisions: 2 },
+    { radius: 0.96, subdivisions: 2 },
     scene
   );
-  tip.position.set(0.04, trunkHeight + 0.36, -0.03);
-  tip.scaling.set(0.74, 1.38, 0.74);
-  deformOrganicMesh(tip, seed + index * 3, 0.12);
-  foliageParts.push(tip);
+  tip.position.set(0.04, trunkHeight + 0.62, -0.03);
+  tip.scaling.set(0.76, 1.55, 0.76);
+  deformAndShadeCanopyMesh(tip, seed + index * 3, 0.12, 0.55, 0.62);
+  foliageVolumes.push(tip);
 
-  return { foliageParts, snowParts };
+  return { foliageVolumes, sprigAnchors, snowParts };
+}
+
+function buildMergedCrownMesh(
+  name: string,
+  species: ProceduralTreeSpecies,
+  foliageVolumes: Mesh[],
+  sprigAnchors: Array<{ x: number; y: number; z: number; size: number; seed: number }>,
+  scene: Scene,
+  materials: NatureMaterials
+): Mesh | null {
+  if (foliageVolumes.length === 0) return null;
+
+  const volMat = species === 'broadleaf' ? materials.deciduousMat : materials.coniferMat;
+  const cardMat = species === 'broadleaf' ? materials.deciduousCardMat : materials.coniferCardMat;
+
+  const volMesh =
+    foliageVolumes.length === 1
+      ? foliageVolumes[0]
+      : Mesh.MergeMeshes(foliageVolumes, true, true, undefined, false, false)!;
+  volMesh.material = volMat;
+  ensureVertexColors(volMesh);
+
+  const cardMesh = buildLeafSprigClusterMesh(`${name}-sprigs`, sprigAnchors, scene);
+  if (cardMesh) {
+    cardMesh.material = cardMat;
+    ensureVertexColors(cardMesh);
+    const combined = Mesh.MergeMeshes(
+      [volMesh, cardMesh],
+      true,
+      true,
+      undefined,
+      false,
+      true
+    )!;
+    combined.name = name;
+    return combined;
+  }
+
+  volMesh.name = name;
+  return volMesh;
 }
 
 /**
@@ -355,7 +584,13 @@ export function createTreeTemplateSet(
   materials: NatureMaterials
 ): TreeTemplateSet {
   const { parts: trunkParts, trunkHeight } = buildTrunkParts(species, seed, 1, scene);
-  const { foliageParts, snowParts } = buildCrownParts(species, trunkHeight, seed, 1, scene);
+  const { foliageVolumes, sprigAnchors, snowParts } = buildCrownParts(
+    species,
+    trunkHeight,
+    seed,
+    1,
+    scene
+  );
 
   const trunkMesh =
     trunkParts.length === 1
@@ -366,15 +601,15 @@ export function createTreeTemplateSet(
   trunkMesh.isPickable = false;
   trunkMesh.receiveShadows = true;
 
-  let crownMesh: Mesh | null = null;
-  if (foliageParts.length > 0) {
-    crownMesh =
-      foliageParts.length === 1
-        ? foliageParts[0]
-        : Mesh.MergeMeshes(foliageParts, true, true, undefined, false, false)!;
-    crownMesh.name = `tree-tpl-crown-${species}-${seed}`;
-    crownMesh.material =
-      species === 'broadleaf' ? materials.deciduousMat : materials.coniferMat;
+  const crownMesh = buildMergedCrownMesh(
+    `tree-tpl-crown-${species}-${seed}`,
+    species,
+    foliageVolumes,
+    sprigAnchors,
+    scene,
+    materials
+  );
+  if (crownMesh) {
     crownMesh.isPickable = false;
     crownMesh.receiveShadows = true;
   }
@@ -401,7 +636,7 @@ export function createTreeTemplateSet(
 
 /**
  * Builds an articulated destructible tree rig (used by CoverObject trees in gameplay)
- * with rounded branching trunks, root flare buttresses, and lush layered bough crowns.
+ * with continuous tapered spline trunks, root flares, curved limbs, and layered botanical crowns.
  */
 export function buildProceduralTreeRig(
   species: ProceduralTreeSpecies,
@@ -414,7 +649,13 @@ export function buildProceduralTreeRig(
 ): { root: TransformNode; crownNode: TransformNode | null; meshes: Mesh[] } {
   const root = new TransformNode(`proc-tree-rig-${seed}-${index}`, scene);
   const { parts: trunkParts, trunkHeight } = buildTrunkParts(species, seed, index, scene);
-  const { foliageParts, snowParts } = buildCrownParts(species, trunkHeight, seed, index, scene);
+  const { foliageVolumes, sprigAnchors, snowParts } = buildCrownParts(
+    species,
+    trunkHeight,
+    seed,
+    index,
+    scene
+  );
 
   const meshes: Mesh[] = [];
   const register = (m: Mesh) => {
@@ -432,18 +673,22 @@ export function buildProceduralTreeRig(
   register(trunkMesh);
 
   let crownNode: TransformNode | null = null;
-  if (foliageParts.length > 0) {
+  if (foliageVolumes.length > 0) {
     crownNode = new TransformNode(`proc-tree-crown-${seed}-${index}`, scene);
     crownNode.parent = root;
 
-    const crownMesh =
-      foliageParts.length === 1
-        ? foliageParts[0]
-        : Mesh.MergeMeshes(foliageParts, true, true, undefined, false, false)!;
-    crownMesh.parent = crownNode;
-    crownMesh.material =
-      species === 'broadleaf' ? materials.deciduousMat : materials.coniferMat;
-    register(crownMesh);
+    const crownMesh = buildMergedCrownMesh(
+      `proc-tree-crown-mesh-${seed}-${index}`,
+      species,
+      foliageVolumes,
+      sprigAnchors,
+      scene,
+      materials
+    );
+    if (crownMesh) {
+      crownMesh.parent = crownNode;
+      register(crownMesh);
+    }
 
     if (biome === 'snow' && snowParts.length > 0) {
       const snowMesh =
